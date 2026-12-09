@@ -1,0 +1,320 @@
+"""User modules (proof of concept): Python files in variable storage that give procedures sandbox functions and
+procedures, and procedures calling other procedures"""
+
+import json
+import threading
+import time
+
+import numpy as np
+import pytest
+
+import pyri_test_util as util
+
+
+CELL_CONFIG = """
+SLOT_JOINTS_DEG = {
+    0: [0.0, -90.0, 90.0, -90.0, -90.0, 0.0],
+    1: [12.0, -82.0, 82.0, -90.0, -80.0, 10.0],
+}
+"""
+
+CELL_UTILS = """
+import numpy as np
+from pyri.user_module import sandbox_function, procedure, blockly_category
+from pyri.sandbox_context import PyriSandboxContext
+from pyri.sandbox_functions.sandbox_functions import proc_result_set
+from pyri.robotics.sandbox_functions import robot_movej, robot_set_active_robot
+from pyri_user_modules import um_cell_config
+
+blockly_category("Cell", 120)
+
+
+@sandbox_function(
+    category="Cell",
+    fields=("SLOT",),
+    blockly={
+        "type": "um_slot_joints",
+        "message0": "joints for slot %1",
+        "args0": [{"type": "field_number", "name": "SLOT", "value": 0, "min": 0}],
+        "output": None,
+        "colour": 120,
+    },
+)
+def um_slot_joints(slot: int):
+    \"\"\"The joint target of a tray slot, in radians\"\"\"
+    return np.deg2rad(um_cell_config.SLOT_JOINTS_DEG[int(slot)]).tolist()
+
+
+@sandbox_function
+def um_add(a, b):
+    return a + b
+
+
+@procedure
+def setup():
+    robot_set_active_robot("robot")
+    print("setup done")
+
+
+@procedure
+def goto_slot(slot: int):
+    if slot not in um_cell_config.SLOT_JOINTS_DEG:
+        proc_result_set("NO_SLOT")
+        return
+    robot_movej(um_slot_joints(slot), 100, True)
+    print(f"at slot {slot}")
+
+
+@procedure
+def show_args(n: int, x: float, flag: bool, text: str):
+    print(repr((n, x, flag, text)))
+    proc_result_set("SHOWN")
+
+
+@procedure
+def fails():
+    raise ValueError("module procedure failed")
+"""
+
+
+@pytest.fixture(scope="module")
+def cell_modules(variable_storage):
+    util.add_user_module(variable_storage, "um_cell_config", CELL_CONFIG)
+    util.add_user_module(variable_storage, "um_cell_utils", CELL_UTILS)
+    yield
+    for n in ("um_cell_config", "um_cell_utils"):
+        variable_storage.delete_variable("user_module", n)
+
+
+def test_procedure_calls_module(cell_modules, variable_storage, sandbox):
+    """A restricted procedure uses a module's sandbox functions (flat) and procedures (module.name), and reads the
+    called procedure's result code"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_calls_module",
+        "\n".join(
+            [
+                "def test_um_calls_module():",
+                "    print(um_add(2, 3))",
+                "    um_cell_utils.goto_slot(7)",
+                "    print(proc_last_result_get())",
+                "    um_cell_utils.show_args(1, 2.5, True, 'a')",
+                "    print(proc_last_result_get())",
+                "    print(proc_result_get())",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_um_calls_module")
+    assert list(res.printed) == ["5", "NO_SLOT", "(1, 2.5, True, 'a')", "SHOWN", "None"]
+    # The called procedures' results don't change the caller's
+    assert res.result_code == "SUCCESS"
+
+
+def test_run_module_procedure(cell_modules, sandbox):
+    """execute_procedure runs a module procedure as module.name, converting the string arguments"""
+    res = util.run_procedure(sandbox, "um_cell_utils.show_args", ["4", "0.5", "false", "x"])
+    assert list(res.printed) == ["(4, 0.5, False, 'x')"]
+    assert res.result_code == "SHOWN"
+
+    with pytest.raises(Exception, match="no procedure"):
+        util.run_procedure(sandbox, "um_cell_utils.nope")
+
+
+def test_stored_procedures_call_each_other(variable_storage, sandbox):
+    """Stored procedures call other stored procedures (PyRI and Blockly) by name, and helper functions in their own
+    source"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_callee",
+        "def test_um_callee(n):\n    print('callee ' + str(n))\n    proc_result_set('CALLEE_' + str(n))\n",
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage,
+        "test_um_caller",
+        "\n".join(
+            [
+                "def helper(n):",
+                "    return n * 2",
+                "def test_um_caller():",
+                "    proc_result_set('CALLER')",
+                "    test_um_callee(helper(21))",
+                "    print(proc_last_result_get())",
+                "    test_um_blockly_callee()",
+                "    print(proc_last_result_get())",
+            ]
+        ),
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage,
+        "test_um_blockly_callee",
+        {
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "procedures_defnoreturn",
+                        "id": "proc",
+                        "fields": {"NAME": "test_um_blockly_callee"},
+                        "inputs": {
+                            "STACK": {
+                                "block": {
+                                    "type": "text_print",
+                                    "id": "print",
+                                    "inputs": {
+                                        "TEXT": {"block": {"type": "text", "id": "t", "fields": {"TEXT": "blockly"}}}
+                                    },
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+        },
+        "blockly",
+    )
+    res = util.run_procedure(sandbox, "test_um_caller")
+    assert list(res.printed) == ["callee 42", "CALLEE_42", "blockly", "SUCCESS"]
+    assert res.result_code == "CALLER"
+
+
+def test_blockly_uses_module_block(cell_modules, variable_storage, sandbox):
+    """A Blockly procedure uses a block defined by a module's @sandbox_function"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_blockly_block",
+        {
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "procedures_defnoreturn",
+                        "id": "proc",
+                        "fields": {"NAME": "test_um_blockly_block"},
+                        "inputs": {
+                            "STACK": {
+                                "block": {
+                                    "type": "text_print",
+                                    "id": "print",
+                                    "inputs": {
+                                        "TEXT": {"block": {"type": "um_slot_joints", "id": "s", "fields": {"SLOT": 0}}}
+                                    },
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+        },
+        "blockly",
+    )
+    res = util.run_procedure(sandbox, "test_um_blockly_block")
+    np.testing.assert_allclose(json.loads(res.printed[0]), np.deg2rad([0.0, -90.0, 90.0, -90.0, -90.0, 0.0]))
+
+
+def _collect_output(sandbox, stop_text, timeout=60):
+    """Collect the sandbox output in a thread until an output contains stop_text"""
+    out = []
+    gen = sandbox.getf_output()
+
+    def run():
+        t_end = time.monotonic() + timeout
+        while time.monotonic() < t_end:
+            for o in gen.Next().output_list:
+                out.append(o)
+                if stop_text in o.output:
+                    gen.Close()
+                    return
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    time.sleep(1.0)
+    return out, t
+
+
+def test_error_path_and_call_path(cell_modules, variable_storage, sandbox):
+    """Output is labelled with the innermost procedure and its call path; errors name the procedure path"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_error",
+        "def test_um_error():\n    um_cell_utils.show_args(1, 1.0, False, 'p')\n    um_cell_utils.fails()\n",
+        "pyri",
+    )
+    out, t = _collect_output(sandbox, 'Execute procedure "test_um_error" failed')
+    with pytest.raises(Exception, match="module procedure failed"):
+        util.run_procedure(sandbox, "test_um_error")
+    t.join(30)
+    shown = [o for o in out if o.output == "(1, 1.0, False, 'p')"]
+    assert shown and shown[0].procedure_name == "um_cell_utils.show_args"
+    assert list(shown[0].call_path) == ["test_um_error", "um_cell_utils.show_args"]
+    err = [o for o in out if "failed" in o.output][-1]
+    assert "failed in test_um_error > um_cell_utils.fails" in err.output
+    assert "<user_module um_cell_utils>" in err.output
+
+
+def test_module_load_error_is_reported(variable_storage, sandbox):
+    """A module that fails to load is reported, and procedures that don't use it still run"""
+    util.add_user_module(variable_storage, "um_broken", "def broken(:\n")
+    try:
+        util.add_procedure(
+            variable_storage, "test_um_unaffected", "def test_um_unaffected():\n    print('ok')\n", "pyri"
+        )
+        out, t = _collect_output(sandbox, 'Procedure "test_um_unaffected" complete')
+        res = util.run_procedure(sandbox, "test_um_unaffected")
+        t.join(30)
+        assert list(res.printed) == ["ok"]
+        assert any('User module "um_broken" failed to load' in o.output for o in out)
+    finally:
+        variable_storage.delete_variable("user_module", "um_broken")
+
+
+def test_module_edit_applies_next_run(variable_storage, sandbox):
+    """Modules load fresh for each run: an edit applies right away, and no state carries over"""
+    src = (
+        "from pyri.user_module import procedure\n"
+        "COUNT = [0]\n"
+        "@procedure\n"
+        "def count():\n"
+        "    COUNT[0] += 1\n"
+        "    print(VERSION, COUNT[0])\n"
+    )
+    util.add_user_module(variable_storage, "um_counter", src.replace("VERSION", "'v1'"))
+    try:
+        res1 = util.run_procedure(sandbox, "um_counter.count")
+        res2 = util.run_procedure(sandbox, "um_counter.count")
+        assert list(res1.printed) == list(res2.printed) == ["v1 1"]
+        util.add_user_module(variable_storage, "um_counter", src.replace("VERSION", "'v2'"))
+        assert list(util.run_procedure(sandbox, "um_counter.count").printed) == ["v2 1"]
+    finally:
+        variable_storage.delete_variable("user_module", "um_counter")
+
+
+def _sim_joint_position(mini_sim):
+    return np.rad2deg(mini_sim.robot_state.PeekInValue()[0].joint_position)
+
+
+def test_robot_through_module(sim_devices, cell_modules, variable_storage, sandbox, mini_sim):
+    """A real robot run: a setup procedure selects the robot for its caller (context_vars is shared), and a module
+    procedure moves the simulator robot"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_robot",
+        "\n".join(
+            [
+                "def test_um_robot():",
+                "    um_cell_utils.setup()",
+                "    um_cell_utils.goto_slot(1)",
+                "    print(robot_get_joint_position())",
+                "    proc_result_set(proc_last_result_get())",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_um_robot", timeout=120)
+    target = [12.0, -82.0, 82.0, -90.0, -80.0, 10.0]
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), target, atol=0.5)
+    assert res.printed[:2] == ["setup done", "at slot 1"]
+    np.testing.assert_allclose(json.loads(res.printed[2]), np.deg2rad(target), atol=0.01)
+    assert res.result_code == "SUCCESS"
