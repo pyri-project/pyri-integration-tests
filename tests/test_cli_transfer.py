@@ -1,4 +1,4 @@
-"""pyri-cli export and import of procedures and user modules, against the running services"""
+"""pyri-cli procedure export and import of procedures and user modules, against the running services"""
 
 import json
 import subprocess
@@ -90,24 +90,24 @@ def test_export_import_round_trip(variable_storage, sandbox, tmp_path):
     variable_storage.update_variable_tags("procedure", "xfer_main", [], ["xfertest:cell"])
 
     out = tmp_path / "export"
-    code, text = cli("export", str(out), *names_args())
+    code, text = cli("procedure", "export", str(out), *names_args())
     assert code == 0, text
     assert (out / "procedures" / "xfer_main.py").read_text() == PROC
     assert json.loads((out / "procedures" / "xfer_blockly.blockly.json").read_text()) == BLOCKLY
     assert (out / "user_modules" / "xfer_mod.py").read_text() == MODULE
 
     # Existing items are skipped
-    code, text = cli("import", str(out), *names_args())
+    code, text = cli("proc", "import", str(out), *names_args())
     assert code == 0 and "skipped 3" in text, text
 
     for device, name in [("procedure", "xfer_main"), ("procedure", "xfer_blockly"), ("user_module", "xfer_mod")]:
         variable_storage.delete_variable(device, name)
 
-    code, text = cli("import", str(out), "--dry-run", *names_args())
+    code, text = cli("proc", "import", str(out), "--dry-run", *names_args())
     assert code == 0 and "Would import 3" in text, text
     assert "xfer_main" not in variable_storage.getf_variable_names("procedure")
 
-    code, text = cli("import", str(out), *names_args())
+    code, text = cli("proc", "import", str(out), *names_args())
     assert code == 0 and "Imported 3" in text, text
     assert "xfertest:cell" in variable_storage.getf_variable_tags("procedure", "xfer_main")
 
@@ -118,14 +118,14 @@ def test_export_import_round_trip(variable_storage, sandbox, tmp_path):
 
     # Overwrite replaces the module, and the next run uses it
     (out / "user_modules" / "xfer_mod.py").write_text(MODULE.replace("x * 2", "x * 3"))
-    code, text = cli("import", str(out), "--user-modules", "--overwrite")
+    code, text = cli("proc", "import", str(out), "--user-modules", "--overwrite")
     assert code == 0 and "Replaced user module xfer_mod" in text, text
     res = util.run_procedure(sandbox, "xfer_main")
     assert list(res.printed)[0] == "63"
 
     # A bad file fails, and the exit code says so
     (out / "procedures" / "xfer_main.py").write_text("def other():\n    pass\n")
-    code, text = cli("import", str(out), "--name", "xfer_main", "--overwrite")
+    code, text = cli("proc", "import", str(out), "--name", "xfer_main", "--overwrite")
     assert code == 1 and "must define a function named xfer_main" in text, text
 
     for device, name in [("procedure", "xfer_main"), ("procedure", "xfer_blockly"), ("user_module", "xfer_mod")]:
