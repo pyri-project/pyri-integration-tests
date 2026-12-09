@@ -56,7 +56,7 @@ jobs:
     - name: Check out robotraconteur-json
       run: |
         git clone -q https://github.com/robotraconteur/robotraconteur_json_python robotraconteur_json_python
-        git -C robotraconteur_json_python checkout -q 2f9e2a482ac3f6dd6e97d9c28a75c4127642cc57
+        git -C robotraconteur_json_python checkout -q 6a2fc68ef73b95c95ec47214f37fd4c45bb189bd
     - name: Podman
       run: podman version
     - name: Run the ${{ matrix.suite }} tests
