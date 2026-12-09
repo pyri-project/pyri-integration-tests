@@ -1429,6 +1429,10 @@ def test_globals_export_import(webui, variable_storage, pyri_logs, tmp_path):
         expect(dialog.locator(".pyri-dialog-error")).to_contain_text("data type", timeout=30000)
         dialog.locator(".pyri-dialog-field-datatype select").select_option("int32[*]")
         dialog.locator(".pyri-dialog-ok").click()
+        # A csv file has no doc, tags, ...: the details form (defaults)
+        details = webui.locator(".pyri-dialog-form", has=webui.locator(".pyri-dialog-field-persistence"))
+        expect(details).to_be_visible(timeout=30000)
+        details.locator(".pyri-dialog-ok").click()
         _dialog(webui, "confirm").locator(".pyri-dialog-ok").click()
         _dialog(webui, "alert").locator(".pyri-dialog-ok").click()
         expect(exact_cell(webui, "web_xfer_mat")).to_have_count(1, timeout=30000)
@@ -1436,6 +1440,63 @@ def test_globals_export_import(webui, variable_storage, pyri_logs, tmp_path):
         assert v.dtype == np.int32 and v.tolist() == [[1, 2], [3, 4]]
     finally:
         for n in ("web_xfer_vec", "web_xfer_text", "web_xfer_mat"):
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
+
+
+def test_globals_import_from_elsewhere(webui, variable_storage, pyri_logs):
+    """Import files that another Robot Raconteur program wrote: a map of values (one global per entry, with the
+    details asked for), and plain JSON (the data type asked for)"""
+    names = ("web_raw_a", "web_raw_b", "web_raw_plain")
+    raw_map = {
+        "$type": "varvalue{string}",
+        "$value": {"web_raw_a": {"$type": "double", "$value": 1.5}, "web_raw_b": {"$type": "string", "$value": "x"}},
+    }
+    try:
+        open_panel(webui, "Globals")
+        with webui.expect_file_chooser(timeout=60000) as fc:
+            visible_button(webui, "Import").click()
+        fc.value.set_files(
+            files=[{"name": "web_raw.json", "mimeType": "application/json", "buffer": json.dumps(raw_map).encode()}]
+        )
+        _form(webui).locator(".pyri-dialog-ok").click()
+        details = webui.locator(".pyri-dialog-form", has=webui.locator(".pyri-dialog-field-split"))
+        expect(details).to_be_visible(timeout=30000)
+        expect(details.locator(".pyri-dialog-field-split select")).to_have_value("split")
+        details.locator(".pyri-dialog-field-doc input").fill("from elsewhere")
+        details.locator(".pyri-dialog-field-persistence select").select_option("temporary")
+        webui.screenshot(path=pyri_logs / "globals_import_details.png")
+        details.locator(".pyri-dialog-ok").click()
+        confirm = _dialog(webui, "confirm")
+        expect(confirm.locator(".pyri-dialog-message")).to_contain_text("Would add web_raw_b (string)")
+        confirm.locator(".pyri-dialog-ok").click()
+        _dialog(webui, "alert").locator(".pyri-dialog-ok").click()
+        expect(exact_cell(webui, "web_raw_a")).to_have_count(1, timeout=30000)
+        info = variable_storage.getf_variable_info("globals", "web_raw_a")
+        assert info.doc == "from elsewhere" and int(info.persistence) == 0
+        assert variable_storage.getf_variable_value("globals", "web_raw_b").data == "x"
+
+        # Plain JSON: the name picker asks for the data type (any type can be typed)
+        with webui.expect_file_chooser(timeout=60000) as fc:
+            visible_button(webui, "Import").click()
+        fc.value.set_files(
+            files=[{"name": "web_raw_plain.json", "mimeType": "application/json", "buffer": b"[1, 2, 3]"}]
+        )
+        _form(webui).locator(".pyri-dialog-ok").click()
+        answer_picker(webui, "int16[]", listed=False)
+        details = webui.locator(".pyri-dialog-form", has=webui.locator(".pyri-dialog-field-persistence"))
+        expect(details).to_be_visible(timeout=30000)
+        details.locator(".pyri-dialog-ok").click()
+        confirm = _dialog(webui, "confirm")
+        expect(confirm.locator(".pyri-dialog-message")).to_contain_text("Would add web_raw_plain (int16[])")
+        confirm.locator(".pyri-dialog-ok").click()
+        _dialog(webui, "alert").locator(".pyri-dialog-ok").click()
+        v = variable_storage.getf_variable_value("globals", "web_raw_plain").data
+        assert v.dtype == np.int16 and v.tolist() == [1, 2, 3]
+    finally:
+        for n in names:
             try:
                 variable_storage.delete_variable("globals", n)
             except Exception:
