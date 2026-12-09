@@ -420,6 +420,16 @@ def test_package_user_module(sandbox):
     res = util.run_procedure(sandbox, "example_cell.greet", ["arm", "2"])
     assert list(res.printed) == ["Hello, arm!", "Hello, arm!"]
     assert res.result_code == "SUCCESS"
+    # With no arguments, as from the procedure list or a program step: the default values
+    res = util.run_procedure(sandbox, "example_cell.greet")
+    assert list(res.printed) == ["Hello, world!"]
+    greet = [p for p in json.loads(sandbox.getf_procedures()) if p["name"] == "example_cell.greet"][0]
+    assert greet["parameters"][0] == {"name": "name", "type": "str", "default": "world"}
+    toolbox = json.loads(sandbox.getf_blockly_toolbox())
+    proc_cat = [c for c in toolbox["contents"] if c.get("name") == "Procedures"][0]
+    module_cat = [c for c in proc_cat["contents"] if c.get("name") == "example_cell"][0]
+    entry = [e for e in module_cat["contents"] if e["type"] == "procedure_call_example_cell__greet"][0]
+    assert entry["inputs"]["TIMES"] == {"shadow": {"type": "math_number", "fields": {"NUM": 1}}}
 
 
 def test_program_step_runs_module_procedure(cell_modules, variable_storage, sandbox, program_master):
