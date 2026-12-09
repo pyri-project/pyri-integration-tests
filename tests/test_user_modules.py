@@ -486,3 +486,52 @@ def test_lists_while_a_procedure_runs(cell_modules, variable_storage, sandbox):
     finally:
         t.join(30)
         variable_storage.delete_variable("user_module", "um_while_running")
+
+
+def _stop_while_running(sandbox, name):
+    errors = []
+
+    def run():
+        try:
+            util.run_procedure(sandbox, name, timeout=60)
+        except Exception as e:
+            errors.append(e)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    time.sleep(1.5)
+    sandbox.stop_all()
+    t.join(15)
+    assert not t.is_alive(), f"{name} was not stopped"
+    assert errors and "stopped" in str(errors[0]).lower()
+
+
+def test_stop_tight_loops(variable_storage, sandbox):
+    """Stop interrupts a loop that calls no function, in a procedure and in a user module, and the sandbox can run
+    again afterwards"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_tight_loop",
+        "def test_um_tight_loop():\n    n = 0\n    while True:\n        n = n + 1\n",
+        "pyri",
+    )
+    util.add_user_module(
+        variable_storage,
+        "um_loop",
+        "from pyri.user_module import procedure\n@procedure\ndef spin():\n    while True:\n        pass\n",
+    )
+    try:
+        _stop_while_running(sandbox, "test_um_tight_loop")
+        _stop_while_running(sandbox, "um_loop.spin")
+        util.add_procedure(
+            variable_storage, "test_um_after_stop", "def test_um_after_stop():\n    print('ok')\n", "pyri"
+        )
+        assert list(util.run_procedure(sandbox, "test_um_after_stop").printed) == ["ok"]
+    finally:
+        variable_storage.delete_variable("user_module", "um_loop")
+
+
+def test_sandbox_functions_module_field(cell_modules, sandbox):
+    functions = {f["name"]: f for f in json.loads(sandbox.getf_sandbox_functions())["all_functions"]}
+    assert functions["um_add"]["module"] == "um_cell_utils"
+    assert functions["time_wait"]["module"] is None
