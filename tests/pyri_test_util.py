@@ -109,6 +109,25 @@ def add_procedure(var_storage, name, src, kind):
     )
 
 
+def add_user_module(var_storage, name, src):
+    """Store a user module (a Python file of sandbox functions and procedures)"""
+    persistence, protection = _var_consts(var_storage)
+    var_storage.add_variable3(
+        new_variable_definition(
+            RRN,
+            var_storage,
+            "user_module",
+            name,
+            "string",
+            RR.VarValue(src, "string"),
+            ["user_module:python"],
+            persistence=persistence["const"],
+            doc="integration test",
+        ),
+        True,
+    )
+
+
 def add_global(var_storage, name, datatype, value, tags=()):
     persistence, protection = _var_consts(var_storage)
     var_storage.add_variable3(

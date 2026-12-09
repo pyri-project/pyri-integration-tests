@@ -407,6 +407,97 @@ def test_procedure_copy_runs(webui, variable_storage, sandbox):
                 pass
 
 
+def test_webui_server_lists_from_sandbox(webui_url, variable_storage):
+    """The WebUI server gets the Blockly toolbox, blocks and functions from the sandbox, so they include the user
+    modules and the procedure call blocks"""
+    import json as _json
+    import urllib.request
+
+    util.add_user_module(
+        variable_storage,
+        "um_webui",
+        "from pyri.user_module import sandbox_function, procedure\n"
+        "@sandbox_function\ndef um_webui_fn(x):\n    return x\n"
+        "@procedure\ndef hello(n: int):\n    pass\n",
+    )
+    try:
+
+        def get(path):
+            with urllib.request.urlopen(webui_url + path, timeout=30) as f:
+                return _json.loads(f.read())
+
+        functions = {f["name"] for f in get("sandbox_functions/all_functions.json")["all_functions"]}
+        assert "um_webui_fn" in functions
+        blocks = {b["name"] for b in get("blockly_blocks/pyri_blocks.json")}
+        assert "procedure_call_um_webui__hello" in blocks
+        toolbox = get("blockly_blocks/toolbox.json")
+        assert "Procedures" in [c.get("name") for c in toolbox["contents"]]
+        procedures = {p["name"] for p in get("sandbox_functions/procedures.json")}
+        assert "um_webui.hello" in procedures
+    finally:
+        variable_storage.delete_variable("user_module", "um_webui")
+
+
+def test_module_procedures_listed_and_run(webui, variable_storage):
+    """User module procedures show in the Procedures list (run only: they're edited in VS Code), follow module
+    changes, and run from the list"""
+    src = (
+        "from pyri.user_module import procedure\n"
+        "@procedure\n"
+        "def wave():\n"
+        "    '''Wave from a user module'''\n"
+        "    print('waved from a module')\n"
+    )
+    util.add_user_module(variable_storage, "um_list", src)
+    try:
+        open_panel(webui, "Procedures")
+        row = webui.locator("tr:visible", has=exact_cell(webui, "um_list.wave"))
+        expect(row).to_have_count(1, timeout=30000)
+        expect(row).to_contain_text("User module")
+        expect(row.locator(".procedure_list_open")).to_have_count(0)
+        row.locator(".procedure_list_play").click()
+        open_panel(webui, "Output")
+        expect(webui.get_by_text("waved from a module").first).to_be_visible(timeout=30000)
+        open_panel(webui, "Procedures")
+    finally:
+        variable_storage.delete_variable("user_module", "um_list")
+    expect(exact_cell(webui, "um_list.wave")).to_have_count(0, timeout=30000)
+
+
+def test_program_step_module_procedure(webui, variable_storage):
+    """The step editor's procedure picker lists user module procedures, and a step with one saves without the
+    invalid name or missing procedure warnings"""
+    util.add_user_module(
+        variable_storage,
+        "um_step",
+        "from pyri.user_module import procedure\n@procedure\ndef go():\n    pass\n",
+    )
+    modal = webui.locator("#program_main_edit_step_modal")
+    step_name = None
+    try:
+        open_panel(webui, "Main")
+        visible_button(webui, "Add Step").click()
+        expect(modal).to_be_visible(timeout=30000)
+        step_name = modal.locator("#program_main_edit_step_name").input_value()
+        modal.locator(".program_main_select_procedure").click()
+        answer_picker(webui, "um_step.go")
+        expect(modal.locator("#program_main_edit_step_procedure")).to_have_value("um_step.go")
+        modal.locator("footer button", has_text="OK").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        card = webui.locator("#program_main_panel .card", has=webui.locator(".card-header", has_text=step_name))
+        expect(card).to_contain_text("um_step.go")
+    finally:
+        if modal.is_visible():
+            modal.locator("footer button", has_text="Cancel").click()
+            expect(modal).to_be_hidden()
+        if step_name:
+            card = webui.locator("#program_main_panel .card", has=webui.locator(".card-header", has_text=step_name))
+            if card.count():
+                card.locator(".delete_step").click()
+                expect(card).to_have_count(0)
+        variable_storage.delete_variable("user_module", "um_step")
+
+
 def test_globals_bundles_and_show_quiet(webui, variable_storage, pyri_logs):
     """The Globals list shows a bundle as a row that expands to its members; quiet globals show only in an expanded
     bundle, or with Show quiet"""
