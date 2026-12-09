@@ -1273,3 +1273,60 @@ def test_no_console_tracebacks(webui):
     it catches)"""
     tracebacks = [m for m in webui.console_messages if "Traceback (most recent call last)" in m]
     assert tracebacks == [], f"{len(tracebacks)} tracebacks in the browser console: see browser_console_test_webui.txt"
+
+
+def test_webui_server_lists_from_sandbox(webui_url, variable_storage):
+    """The WebUI server gets the Blockly toolbox, blocks and functions from the sandbox, so they include the user
+    modules and the procedure call blocks"""
+    import json as _json
+    import urllib.request
+
+    util.add_user_module(
+        variable_storage,
+        "um_webui",
+        "from pyri.user_module import sandbox_function, procedure\n"
+        "@sandbox_function\ndef um_webui_fn(x):\n    return x\n"
+        "@procedure\ndef hello(n: int):\n    pass\n",
+    )
+    try:
+
+        def get(path):
+            with urllib.request.urlopen(webui_url + path, timeout=30) as f:
+                return _json.loads(f.read())
+
+        functions = {f["name"] for f in get("sandbox_functions/all_functions.json")["all_functions"]}
+        assert "um_webui_fn" in functions
+        blocks = {b["name"] for b in get("blockly_blocks/pyri_blocks.json")}
+        assert "procedure_call_um_webui__hello" in blocks
+        toolbox = get("blockly_blocks/toolbox.json")
+        assert "Procedures" in [c.get("name") for c in toolbox["contents"]]
+        procedures = {p["name"] for p in get("sandbox_functions/procedures.json")}
+        assert "um_webui.hello" in procedures
+    finally:
+        variable_storage.delete_variable("user_module", "um_webui")
+
+
+def test_module_procedures_listed_and_run(webui, variable_storage):
+    """User module procedures show in the Procedures list (run only: they're edited in VS Code), follow module
+    changes, and run from the list"""
+    src = (
+        "from pyri.user_module import procedure\n"
+        "@procedure\n"
+        "def wave():\n"
+        "    '''Wave from a user module'''\n"
+        "    print('waved from a module')\n"
+    )
+    util.add_user_module(variable_storage, "um_list", src)
+    try:
+        open_panel(webui, "Procedures")
+        row = webui.locator("tr:visible", has=exact_cell(webui, "um_list.wave"))
+        expect(row).to_have_count(1, timeout=30000)
+        expect(row).to_contain_text("User module")
+        expect(row.locator(".procedure_list_open")).to_have_count(0)
+        row.locator(".procedure_list_play").click()
+        open_panel(webui, "Output")
+        expect(webui.get_by_text("waved from a module").first).to_be_visible(timeout=30000)
+        open_panel(webui, "Procedures")
+    finally:
+        variable_storage.delete_variable("user_module", "um_list")
+    expect(exact_cell(webui, "um_list.wave")).to_have_count(0, timeout=30000)

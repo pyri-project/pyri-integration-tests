@@ -318,3 +318,94 @@ def test_robot_through_module(sim_devices, cell_modules, variable_storage, sandb
     assert res.printed[:2] == ["setup done", "at slot 1"]
     np.testing.assert_allclose(json.loads(res.printed[2]), np.deg2rad(target), atol=0.01)
     assert res.result_code == "SUCCESS"
+
+
+def test_sandbox_lists(cell_modules, variable_storage, sandbox):
+    """The sandbox lists the procedures, functions, blocks and toolbox, with the user modules and a generated call
+    block for each procedure"""
+    util.add_procedure(variable_storage, "test_um_listed", "def test_um_listed(a, b):\n    pass\n", "pyri")
+    procedures = {p["name"]: p for p in json.loads(sandbox.getf_procedures())}
+    assert procedures["test_um_listed"]["parameters"] == [{"name": "a", "type": "any"}, {"name": "b", "type": "any"}]
+    goto = procedures["um_cell_utils.goto_slot"]
+    assert goto["kind"] == "module" and goto["parameters"] == [{"name": "slot", "type": "int"}]
+
+    functions = {f["name"] for f in json.loads(sandbox.getf_sandbox_functions())["all_functions"]}
+    assert {"um_add", "um_slot_joints", "time_wait"} <= functions
+
+    blocks = {b["name"]: b for b in json.loads(sandbox.getf_blockly_blocks())}
+    assert "um_slot_joints" in blocks
+    assert blocks["procedure_call_um_cell_utils__goto_slot"]["sandbox_function_name"] == "um_cell_utils.goto_slot"
+    assert "procedure_call_test_um_listed" in blocks
+
+    toolbox = json.loads(sandbox.getf_blockly_toolbox())
+    names = [c.get("name") for c in toolbox["contents"]]
+    assert "Cell" in names
+    proc_cat = toolbox["contents"][names.index("Procedures")]
+    sub = {c["name"]: c for c in proc_cat["contents"] if c.get("kind") == "category"}
+    assert {"kind": "block", "type": "procedure_call_um_cell_utils__goto_slot"} in sub["um_cell_utils"]["contents"]
+
+    # The lists follow changes
+    util.add_user_module(variable_storage, "um_listed_broken", "def broken(:\n")
+    try:
+        assert any("um_listed_broken" in d for d in json.loads(sandbox.getf_user_module_diagnostics()))
+    finally:
+        variable_storage.delete_variable("user_module", "um_listed_broken")
+    assert not any("um_listed_broken" in d for d in json.loads(sandbox.getf_user_module_diagnostics()))
+
+
+def test_blockly_call_block(cell_modules, variable_storage, sandbox):
+    """A Blockly procedure calls a module procedure and a stored procedure through the generated call blocks"""
+    util.add_procedure(
+        variable_storage,
+        "test_um_called_by_blockly",
+        "def test_um_called_by_blockly(n):\n    print('called ' + str(n))\n    proc_result_set('DONE')\n",
+        "pyri",
+    )
+
+    def num(n, i):
+        return {"block": {"type": "math_number", "id": i, "fields": {"NUM": n}}}
+
+    util.add_procedure(
+        variable_storage,
+        "test_um_blockly_caller",
+        {
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "procedures_defnoreturn",
+                        "id": "proc",
+                        "fields": {"NAME": "test_um_blockly_caller"},
+                        "inputs": {
+                            "STACK": {
+                                "block": {
+                                    "type": "procedure_call_um_cell_utils__goto_slot",
+                                    "id": "c1",
+                                    "inputs": {"SLOT": num(9, "n1")},
+                                    "next": {
+                                        "block": {
+                                            "type": "procedure_call_test_um_called_by_blockly",
+                                            "id": "c2",
+                                            "inputs": {"N": num(5, "n2")},
+                                            "next": {
+                                                "block": {
+                                                    "type": "text_print",
+                                                    "id": "p",
+                                                    "inputs": {
+                                                        "TEXT": {"block": {"type": "proc_last_result_get", "id": "r"}}
+                                                    },
+                                                }
+                                            },
+                                        }
+                                    },
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+        },
+        "blockly",
+    )
+    res = util.run_procedure(sandbox, "test_um_blockly_caller")
+    assert list(res.printed) == ["called 5", "DONE"]
