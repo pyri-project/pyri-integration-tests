@@ -60,6 +60,14 @@ def test_mcp_tools(mcp_server):
             "read_procedure",
             "write_procedure",
             "release_procedure",
+            "run_procedure",
+            "list_user_modules",
+            "read_user_module",
+            "create_user_module",
+            "write_user_module",
+            "release_user_module",
+            "rename_user_module",
+            "delete_user_module",
         } <= tools
 
         functions = _result(await client.call_tool("list_sandbox_functions", {"query": "global_variable_add"}))
@@ -151,3 +159,182 @@ def test_mcp_globals(mcp_server, variable_storage):
         _run(mcp_server, check)
     finally:
         variable_storage.delete_variable("globals", "mcp_test_pose")
+
+
+UM_NAME = "mcp_um_test"
+
+UM_SRC = """\"\"\"Written through the MCP server\"\"\"
+
+from pyri.user_module import procedure, sandbox_function
+from pyri.sandbox_functions.sandbox_functions import proc_result_set
+
+
+@sandbox_function
+def mcp_um_double(x):
+    \"\"\"Twice x\"\"\"
+    return x * 2
+
+
+@procedure
+def greet(n: int, loud: bool):
+    \"\"\"Print a greeting\"\"\"
+    print(f"hello {mcp_um_double(n)}" + ("!" if loud else ""))
+    proc_result_set("GREETED")
+"""
+
+
+def test_mcp_user_module_checkout(mcp_server, variable_storage, sandbox):
+    """Create a user module through the MCP server, run its procedure, break it and see the diagnostics, then rename
+    and delete it"""
+
+    async def check(client):
+        r = _result(await client.call_tool("create_user_module", {"name": UM_NAME, "doc": "MCP test module"}))
+        assert r["path"].endswith(f"user_modules/{UM_NAME}.py")
+        info = variable_storage.getf_variable_info("user_module", UM_NAME)
+        assert list(info.tags) == ["user_module:python"]
+        assert r["uid"] == info.uid
+        assert not [d for d in r["diagnostics"] if UM_NAME in d]
+
+        with open(r["path"], "w") as f:
+            f.write(UM_SRC)
+        w = _result(await client.call_tool("write_user_module", {"name": UM_NAME}))
+        assert w["result"] == "written"
+        assert not [d for d in w["diagnostics"] if UM_NAME in d], w["diagnostics"]
+        assert variable_storage.getf_variable_value("user_module", UM_NAME).data == UM_SRC
+
+        [m] = [m for m in _result(await client.call_tool("list_user_modules", {})) if m["name"] == UM_NAME]
+        assert m["procedures"] == [f"{UM_NAME}.greet"]
+        assert m["diagnostics"] == []
+        assert m["checkout"]["local_changes"] is False
+
+        [p] = [p for p in _result(await client.call_tool("list_procedures", {})) if p["name"] == f"{UM_NAME}.greet"]
+        assert p["kind"] == "module" and p["module"] == UM_NAME and p["read_only"] is True
+        assert p["parameters"] == [{"name": "n", "type": "int"}, {"name": "loud", "type": "bool"}]
+        assert p["doc"] == "Print a greeting"
+
+        fs = _result(await client.call_tool("list_sandbox_functions", {"query": "mcp_um_double"}))
+        assert [f["name"] for f in fs] == ["mcp_um_double"]
+        assert fs[0]["summary"] == "Twice x"
+
+        res = _result(await client.call_tool("run_procedure", {"name": f"{UM_NAME}.greet", "params": [21, True]}))
+        assert res["status"] == "success", json.dumps(res)
+        assert res["printed"] == ["hello 42!"]
+        assert res["result_code"] == "GREETED"
+
+        # A module that fails to load: the write still goes through, and the diagnostics say why
+        with open(r["path"], "w") as f:
+            f.write(UM_SRC + "\nraise RuntimeError('mcp module is broken')\n")
+        w = _result(await client.call_tool("write_user_module", {"name": UM_NAME}))
+        assert w["result"] == "written"
+        [d] = [d for d in w["diagnostics"] if UM_NAME in d]
+        assert f'User module "{UM_NAME}" failed to load' in d
+        assert "mcp module is broken" in d
+        [m] = [m for m in _result(await client.call_tool("list_user_modules", {})) if m["name"] == UM_NAME]
+        assert m["diagnostics"] == [d]
+        assert m["procedures"] == []
+        res = _result(await client.call_tool("run_procedure", {"name": f"{UM_NAME}.greet", "params": [1, False]}))
+        assert res["status"] == "failed"
+        assert "greet" in res["error"]
+
+        # A syntax error is refused before anything is written
+        with open(r["path"], "w") as f:
+            f.write("def broken(:\n")
+        assert "line 1" in _error(await client.call_tool("write_user_module", {"name": UM_NAME}))
+        assert "not written" in _error(await client.call_tool("release_user_module", {"name": UM_NAME}))
+
+        # Someone else edits it in PyRI: the write is refused
+        await anyio.to_thread.run_sync(
+            lambda: variable_storage.setf_variable_value("user_module", UM_NAME, RR.VarValue(UM_SRC, "string"))
+        )
+        with open(r["path"], "w") as f:
+            f.write(UM_SRC + "# mine\n")
+        assert "changed in PyRI since it was checked out" in _error(
+            await client.call_tool("write_user_module", {"name": UM_NAME})
+        )
+        r = _result(await client.call_tool("read_user_module", {"name": UM_NAME, "overwrite_local": True}))
+        with open(r["path"]) as f:
+            assert f.read() == UM_SRC
+
+        # Rename: the checkout follows, and the module procedure has the new name
+        new_name = UM_NAME + "_renamed"
+        rn = _result(await client.call_tool("rename_user_module", {"name": UM_NAME, "new_name": new_name}))
+        assert rn["renamed"] is True and rn["path"].endswith(f"{new_name}.py")
+        assert variable_storage.getf_variable_info("user_module", new_name).uid == info.uid
+        with open(rn["path"], "w") as f:
+            f.write(UM_SRC + "# edited after the rename\n")
+        assert _result(await client.call_tool("write_user_module", {"name": new_name}))["result"] == "written"
+        res = _result(await client.call_tool("run_procedure", {"name": f"{new_name}.greet", "params": ["2", "false"]}))
+        assert res["printed"] == ["hello 4"], res
+
+        d = _result(await client.call_tool("delete_user_module", {"name": new_name}))
+        assert d["deleted"] is True
+        assert new_name not in variable_storage.getf_variable_names("user_module")
+        assert not [m for m in _result(await client.call_tool("list_user_modules", {})) if m["name"] == new_name]
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in (UM_NAME, UM_NAME + "_renamed"):
+            try:
+                variable_storage.delete_variable("user_module", n)
+            except Exception:
+                pass
+
+
+def test_mcp_run_procedure(mcp_server, variable_storage):
+    """run_procedure: a stored procedure's output and result, a failure's traceback, a timeout, and a missing one"""
+    util.add_procedure(
+        variable_storage,
+        "mcp_run_ok",
+        "def mcp_run_ok(a, b):\n    print('args ' + a + ' ' + b)\n    proc_result_set('DONE')\n",
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage,
+        "mcp_run_fails",
+        "def mcp_run_fails():\n    print('before the failure')\n    raise ValueError('mcp run failed')\n",
+        "pyri",
+    )
+    # The sandbox stops a procedure when it calls a function, so the loop calls one
+    util.add_procedure(
+        variable_storage,
+        "mcp_run_forever",
+        "def tick():\n    pass\ndef mcp_run_forever():\n    while True:\n        tick()\n",
+        "pyri",
+    )
+
+    async def check(client):
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_ok", "params": ["x", 2]}))
+        assert res["status"] == "success", json.dumps(res)
+        assert res["printed"] == ["args x 2"]
+        assert res["result_code"] == "DONE"
+        assert res["error"] is None
+
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_fails"}))
+        assert res["status"] == "failed"
+        assert "mcp run failed" in res["error"]
+        assert "Traceback" in res["error"]
+        assert res["printed"] == ["before the failure"]
+
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_forever", "timeout": 3}))
+        assert res["status"] == "timeout", json.dumps(res)
+        assert "didn't finish in 3 s and was stopped" in res["error"]
+
+        # The sandbox is free again
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_ok", "params": ["y", "z"]}))
+        assert res["status"] == "success", json.dumps(res)
+
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_missing"}))
+        assert res["status"] == "failed"
+        assert res["error"]
+
+        assert "Invalid procedure name" in _error(await client.call_tool("run_procedure", {"name": "a b"}))
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in ("mcp_run_ok", "mcp_run_fails", "mcp_run_forever"):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass

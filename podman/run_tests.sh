@@ -39,6 +39,10 @@ pyri-robotics pyri-vision pyri-core pyri-integration-tests"
 if [ -f "$src/pyri-mcp/pyproject.toml" ]; then
     PACKAGES="$PACKAGES pyri-mcp"
 fi
+# The example plugin (a package's user module, entry point pyri.user_modules) is tested when it is in the workspace
+if [ -f "$src/pyri-example-plugin/pyproject.toml" ]; then
+    PACKAGES="$PACKAGES pyri-example-plugin"
+fi
 BROWSER_PACKAGES="pyri-common pyri-webui-browser pyri-robotics-browser pyri-vision-browser"
 # The packages whose webui_resources.json declare the browser packages and the JavaScript packages
 DECLARING_PACKAGES="pyri-webui-resources pyri-webui-server pyri-robotics pyri-vision"

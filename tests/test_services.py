@@ -181,6 +181,18 @@ def test_sandbox_pyri_procedure(variable_storage, sandbox):
     assert res.result_code == "MY_RESULT"
 
 
+def test_sandbox_print_multiple_values(variable_storage, sandbox):
+    """print() in a procedure takes several values, sep and end, like Python's print; each call is one line"""
+    util.add_procedure(
+        variable_storage,
+        "test_print_values",
+        "def test_print_values():\n    print('sum', 2 + 3, [1, 2])\n    print('a', 'b', sep=', ')\n",
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_print_values")
+    assert list(res.printed) == ["sum 5 [1, 2]", "a, b"]
+
+
 def test_sandbox_restricted(variable_storage, sandbox):
     """The sandbox does not let procedures import modules"""
     util.add_procedure(variable_storage, "test_restricted", "def test_restricted():\n    import os\n", "pyri")

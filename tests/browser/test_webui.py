@@ -1330,3 +1330,37 @@ def test_module_procedures_listed_and_run(webui, variable_storage):
     finally:
         variable_storage.delete_variable("user_module", "um_list")
     expect(exact_cell(webui, "um_list.wave")).to_have_count(0, timeout=30000)
+
+
+def test_program_step_module_procedure(webui, variable_storage):
+    """The step editor's procedure picker lists user module procedures, and a step with one saves without the
+    invalid name or missing procedure warnings"""
+    util.add_user_module(
+        variable_storage,
+        "um_step",
+        "from pyri.user_module import procedure\n@procedure\ndef go():\n    pass\n",
+    )
+    modal = webui.locator("#program_main_edit_step_modal")
+    step_name = None
+    try:
+        open_panel(webui, "Main")
+        visible_button(webui, "Add Step").click()
+        expect(modal).to_be_visible(timeout=30000)
+        step_name = modal.locator("#program_main_edit_step_name").input_value()
+        modal.locator(".program_main_select_procedure").click()
+        answer_picker(webui, "um_step.go")
+        expect(modal.locator("#program_main_edit_step_procedure")).to_have_value("um_step.go")
+        modal.locator("footer button", has_text="OK").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        card = webui.locator("#program_main_panel .card", has=webui.locator(".card-header", has_text=step_name))
+        expect(card).to_contain_text("um_step.go")
+    finally:
+        if modal.is_visible():
+            modal.locator("footer button", has_text="Cancel").click()
+            expect(modal).to_be_hidden()
+        if step_name:
+            card = webui.locator("#program_main_panel .card", has=webui.locator(".card-header", has_text=step_name))
+            if card.count():
+                card.locator(".delete_step").click()
+                expect(card).to_have_count(0)
+        variable_storage.delete_variable("user_module", "um_step")

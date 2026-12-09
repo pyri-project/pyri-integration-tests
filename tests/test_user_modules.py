@@ -409,3 +409,80 @@ def test_blockly_call_block(cell_modules, variable_storage, sandbox):
     )
     res = util.run_procedure(sandbox, "test_um_blockly_caller")
     assert list(res.printed) == ["called 5", "DONE"]
+
+
+def test_package_user_module(sandbox):
+    """A package's user module (pyri-example-plugin's example_cell, entry point pyri.user_modules) runs like a stored
+    one"""
+    procedures = {p["name"] for p in json.loads(sandbox.getf_procedures())}
+    if "example_cell.greet" not in procedures:
+        pytest.skip("pyri-example-plugin is not installed")
+    res = util.run_procedure(sandbox, "example_cell.greet", ["arm", "2"])
+    assert list(res.printed) == ["Hello, arm!", "Hello, arm!"]
+    assert res.result_code == "SUCCESS"
+
+
+def test_program_step_runs_module_procedure(cell_modules, variable_storage, sandbox, program_master):
+    """A step of the main program runs a module procedure, with its arguments"""
+    util.add_global(variable_storage, "um_program_trace", "string", "")
+    util.add_user_module(
+        variable_storage,
+        "um_steps",
+        "from pyri.user_module import procedure\n"
+        "from pyri.sandbox_functions.sandbox_functions import global_variable_get, global_variable_set\n"
+        "@procedure\n"
+        "def mark(letter: str):\n"
+        "    global_variable_set('um_program_trace', global_variable_get('um_program_trace') + letter)\n",
+    )
+    try:
+        program = util.make_program(program_master, [("step_a", "um_steps.mark")])
+        program.steps[0].procedure_args = ["z"]
+        persistence, protection = util._var_consts(variable_storage)
+        variable_storage.add_variable3(
+            util.new_variable_definition(
+                util.RRN,
+                variable_storage,
+                "program",
+                "main",
+                "tech.pyri.program_master.PyriProgram",
+                util.RR.VarValue(program, "tech.pyri.program_master.PyriProgram"),
+                ["system:program"],
+                persistence=persistence["const"],
+                doc="integration test",
+            ),
+            True,
+        )
+        program_master.load_program("main")
+        program_master.clear_step_pointer()
+        program_master.run()
+        util.wait_for(
+            lambda: variable_storage.getf_variable_value("globals", "um_program_trace").data == "z",
+            timeout=60,
+            message="the program did not run the module procedure",
+        )
+        flags = util.RRN.GetConstants("tech.pyri.program_master", program_master)["PyriProgramStateFlags"]
+        util.wait_for(
+            lambda: program_master.program_state.PeekInValue()[0].program_state_flags & flags["stopped"],
+            timeout=30,
+            message="the program did not stop",
+        )
+    finally:
+        variable_storage.delete_variable("user_module", "um_steps")
+
+
+def test_lists_while_a_procedure_runs(cell_modules, variable_storage, sandbox):
+    """While a procedure runs, the lists still include the user modules (from the run's modules)"""
+    util.add_procedure(variable_storage, "test_um_slow", "def test_um_slow():\n    time_wait(4)\n", "pyri")
+    # Change a module, so the lists can't come from the cache
+    util.add_user_module(variable_storage, "um_while_running", "X = 1\n")
+    t = threading.Thread(target=util.run_procedure, args=(sandbox, "test_um_slow"), daemon=True)
+    t.start()
+    try:
+        time.sleep(1.5)
+        procedures = {p["name"] for p in json.loads(sandbox.getf_procedures())}
+        assert "um_cell_utils.goto_slot" in procedures
+        diagnostics = json.loads(sandbox.getf_user_module_diagnostics())
+        assert not any("not listed while a procedure runs" in d for d in diagnostics)
+    finally:
+        t.join(30)
+        variable_storage.delete_variable("user_module", "um_while_running")
