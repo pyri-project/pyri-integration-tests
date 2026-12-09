@@ -51,6 +51,12 @@ jobs:
             || git clone -q --depth 1 "https://github.com/pyri-project/$r" "$r"
           echo "$r: $(git -C "$r" rev-parse --abbrev-ref HEAD) $(git -C "$r" log -1 --format='%h %s')"
         done
+    # robotraconteur-json (needed by pyri-variable-storage) isn't on PyPI yet: run_tests.sh installs it from this
+    # checkout, at a pinned commit
+    - name: Check out robotraconteur-json
+      run: |
+        git clone -q https://github.com/robotraconteur/robotraconteur_json_python robotraconteur_json_python
+        git -C robotraconteur_json_python checkout -q 2f9e2a482ac3f6dd6e97d9c28a75c4127642cc57
     - name: Podman
       run: podman version
     - name: Run the ${{ matrix.suite }} tests

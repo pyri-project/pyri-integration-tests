@@ -1359,6 +1359,89 @@ def test_blockly_global_name_picker(webui, variable_storage, pyri_logs):
         variable_storage.delete_variable("globals", "picker_blockly_global")
 
 
+def _dialog(webui, kind):
+    dialog = webui.locator(f".pyri-dialog-{kind}")
+    expect(dialog).to_be_visible(timeout=60000)
+    return dialog
+
+
+def _select_global(webui, name):
+    row = webui.locator("tr:visible", has=exact_cell(webui, name))
+    row.locator("input[name=btSelectItem]").check()
+
+
+def test_globals_export_import(webui, variable_storage, pyri_logs, tmp_path):
+    """Globals → Export saves the selected globals to a file (downloaded); Import reads a file (picked), shows what
+    it would do, and imports it. A csv file needs the data type"""
+    vec = np.array([1 / 3, 2.0, 1e-300])
+    try:
+        util.add_global(variable_storage, "web_xfer_vec", "double[]", vec)
+        util.add_global(variable_storage, "web_xfer_text", "string", "hello\nworld")
+        open_panel(webui, "Globals")
+        expect(exact_cell(webui, "web_xfer_vec")).to_have_count(1, timeout=30000)
+        _select_global(webui, "web_xfer_vec")
+        _select_global(webui, "web_xfer_text")
+        visible_button(webui, "Export").click()
+        dialog = _form(webui)
+        dialog.locator(".pyri-dialog-field-format select").select_option("rr-json-b64")
+        dialog.locator(".pyri-dialog-field-filename input").fill("web_xfer.json")
+        webui.screenshot(path=pyri_logs / "globals_export_dialog.png")
+        with webui.expect_download(timeout=60000) as d:
+            dialog.locator(".pyri-dialog-ok").click()
+        path = tmp_path / "web_xfer.json"
+        d.value.save_as(path)
+        assert d.value.suggested_filename == "web_xfer.json"
+        doc = json.loads(path.read_text())
+        assert set(doc["$value"]) == {"web_xfer_vec", "web_xfer_text"}
+        assert "$b64value" in doc["$value"]["web_xfer_vec"]
+
+        for n in ("web_xfer_vec", "web_xfer_text"):
+            variable_storage.delete_variable("globals", n)
+        expect(exact_cell(webui, "web_xfer_vec")).to_have_count(0, timeout=30000)
+
+        with webui.expect_file_chooser(timeout=60000) as fc:
+            visible_button(webui, "Import").click()
+        fc.value.set_files(str(path))
+        dialog = _form(webui)
+        expect(dialog.locator(".pyri-dialog-field-format select")).to_have_value("rr-json")
+        webui.screenshot(path=pyri_logs / "globals_import_dialog.png")
+        dialog.locator(".pyri-dialog-ok").click()
+        confirm = _dialog(webui, "confirm")
+        expect(confirm.locator(".pyri-dialog-message")).to_contain_text("Would add web_xfer_text (string)")
+        webui.screenshot(path=pyri_logs / "globals_import_confirm.png")
+        confirm.locator(".pyri-dialog-ok").click()
+        alert = _dialog(webui, "alert")
+        expect(alert.locator(".pyri-dialog-message")).to_contain_text("Added web_xfer_vec (double[])")
+        alert.locator(".pyri-dialog-ok").click()
+        expect(exact_cell(webui, "web_xfer_vec")).to_have_count(1, timeout=30000)
+        np.testing.assert_array_equal(variable_storage.getf_variable_value("globals", "web_xfer_vec").data, vec)
+        assert variable_storage.getf_variable_value("globals", "web_xfer_text").data == "hello\nworld"
+
+        # A csv file: the data type is needed; without it the form shows again
+        with webui.expect_file_chooser(timeout=60000) as fc:
+            visible_button(webui, "Import").click()
+        fc.value.set_files(files=[{"name": "web_xfer_mat.csv", "mimeType": "text/csv", "buffer": b"1,2\n3,4\n"}])
+        dialog = _form(webui)
+        expect(dialog.locator(".pyri-dialog-field-format select")).to_have_value("csv")
+        expect(dialog.locator(".pyri-dialog-field-name input")).to_have_value("web_xfer_mat")
+        dialog.locator(".pyri-dialog-ok").click()
+        dialog = _form(webui)
+        expect(dialog.locator(".pyri-dialog-error")).to_contain_text("data type", timeout=30000)
+        dialog.locator(".pyri-dialog-field-datatype select").select_option("int32[*]")
+        dialog.locator(".pyri-dialog-ok").click()
+        _dialog(webui, "confirm").locator(".pyri-dialog-ok").click()
+        _dialog(webui, "alert").locator(".pyri-dialog-ok").click()
+        expect(exact_cell(webui, "web_xfer_mat")).to_have_count(1, timeout=30000)
+        v = variable_storage.getf_variable_value("globals", "web_xfer_mat").data
+        assert v.dtype == np.int32 and v.tolist() == [[1, 2], [3, 4]]
+    finally:
+        for n in ("web_xfer_vec", "web_xfer_text", "web_xfer_mat"):
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
+
+
 def test_no_console_tracebacks(webui):
     """No Python tracebacks were printed to the browser console by the tests above (the WebUI prints the exceptions
     it catches)"""
