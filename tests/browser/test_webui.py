@@ -1555,6 +1555,14 @@ def test_image_editor(webui, variable_storage, pyri_logs, tmp_path):
         modal.locator(".tie-btn-draw").click()
         expect(modal.locator(".tui-image-editor-submenu > .tui-image-editor-menu-draw")).to_be_visible(timeout=10000)
         webui.screenshot(path=pyri_logs / "image_editor.png")
+        # Every icon is drawn: the editor's references resolve to the sprites in the dialog (tui-image-editor's, and
+        # the zoom icons its sprites miss)
+        unresolved = modal.evaluate(
+            """el => [...new Set([...el.querySelectorAll(".tui-image-editor-container use")]
+                .map(u => u.getAttribute("xlink:href") || u.getAttribute("href") || "")
+                .filter(h => !h.startsWith("#") || !document.getElementById(h.slice(1))))]"""
+        )
+        assert unresolved == []
         _run_editor(webui, "e => e.rotate(90)")
         expect(modal.locator(".pyri-image-editor-size")).to_have_text("30 × 50", timeout=10000)
         modal.locator(".pyri-image-editor-save").click()
