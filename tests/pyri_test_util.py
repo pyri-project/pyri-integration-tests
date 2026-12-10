@@ -21,6 +21,11 @@ SANDBOX_URL = "rr+tcp://localhost:59903?service=sandbox"
 DEVICES_STATES_URL = "rr+tcp://localhost:59905?service=devices_states"
 PROGRAM_MASTER_URL = "rr+tcp://localhost:59906?service=program_master"
 CAMERA_VIEWER_URL = "rr+tcp://localhost:55916?service=camera_viewer"
+# The raw (not a device) Robot Raconteur service of the tests (raw_service.py)
+RAW_SERVICE_NODE = "pyri_test_raw"
+RAW_SERVICE_NAME = "raw_counter"
+RAW_SERVICE_TYPE = "experimental.pyri_test_raw.RawCounter"
+RAW_SERVICE_URL = "rr+tcp://localhost:52599?service=raw_counter"
 
 # The devices pyri-core adds by default: the PyRI services
 DEFAULT_DEVICES = {

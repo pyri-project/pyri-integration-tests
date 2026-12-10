@@ -825,3 +825,144 @@ def test_variable_storage_starts_with_existing_database(tmp_path, pyri_env):
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+
+def _devices_state(name):
+    devices_states = util.connect(util.DEVICES_STATES_URL)
+    return devices_states.devices_states.PeekInValue()[0].devices_states.get(name)
+
+
+def _raw_detected(device_manager):
+    for d in device_manager.getf_detected_services():
+        if d.service_name == util.RAW_SERVICE_NAME and str(d.node.name) == util.RAW_SERVICE_NODE:
+            return d
+    return None
+
+
+def test_raw_service_detected(pyri_core, raw_service):
+    """A raw service (not a device) is listed with the services, not with the devices"""
+    d = util.wait_for(lambda: _raw_detected(pyri_core), timeout=60, message="the raw service was not detected")
+    assert d.root_object_type == util.RAW_SERVICE_TYPE
+    assert d.device is None
+    assert all(
+        s.root_object_type != "RobotRaconteurServiceIndex.ServiceIndex" for s in pyri_core.getf_detected_services()
+    )
+    assert all(x.service_name != util.RAW_SERVICE_NAME for x in pyri_core.getf_detected_devices())
+    # The devices are listed with the services too
+    services = {(str(s.node.name), s.service_name) for s in pyri_core.getf_detected_services()}
+    for x in pyri_core.getf_detected_devices():
+        assert (str(x.node.name), x.service_name) in services
+    info = pyri_core.getf_detected_service_info(d.node, util.RAW_SERVICE_NAME)
+    assert info.root_object_type == util.RAW_SERVICE_TYPE
+    with pytest.raises(RR.RobotRaconteurException, match="not found"):
+        pyri_core.getf_detected_service_info(d.node, "no_such_service")
+
+
+def test_add_raw_service(pyri_core, raw_service):
+    """add_service adds a raw service by its node and name: it is an active device with no device identifier, and the
+    devices states service connects to it"""
+    d = util.wait_for(lambda: _raw_detected(pyri_core), timeout=60, message="the raw service was not detected")
+    pyri_core.add_service(d.node, util.RAW_SERVICE_NAME, "it_raw", [])
+    try:
+        active = {a.nickname: a for a in pyri_core.getf_active_devices()}
+        assert "it_raw" in active
+        assert active["it_raw"].device is None
+        assert active["it_raw"].root_object_type == util.RAW_SERVICE_TYPE
+        with pytest.raises(RR.RobotRaconteurException, match="already exists"):
+            pyri_core.add_service(d.node, util.RAW_SERVICE_NAME, "it_raw", [])
+
+        def connected():
+            s = _devices_state("it_raw")
+            return s is not None and s.connected and s.ready
+
+        util.wait_for(connected, timeout=60, message="the raw service is not connected")
+    finally:
+        pyri_core.remove_device("it_raw")
+    assert "it_raw" not in {a.nickname for a in pyri_core.getf_active_devices()}
+
+
+def _same_as_add_device(device_manager, nickname, device_name):
+    """The device manager variable of nickname is what add_device makes for the device"""
+    detected = {str(x.device.name): x for x in device_manager.getf_detected_devices()}[device_name]
+    info = device_manager.getf_device_info(nickname)
+    assert str(info.device.name) == device_name
+    assert list(info.urls) == list(detected.urls)
+    assert info.root_object_type == detected.root_object_type
+
+
+def test_add_service_of_a_device(sim_devices, variable_storage):
+    """A device picked from the services, or added by its URL, is added as a device (as add_device)"""
+    gripper = util.SIM_DEVICES["tool"]
+    service = next(
+        s for s in sim_devices.getf_detected_services() if s.device is not None and str(s.device.name) == gripper
+    )
+    sim_devices.add_service(service.node, service.service_name, "it_tool_service", [])
+    try:
+        _same_as_add_device(sim_devices, "it_tool_service", gripper)
+        assert variable_storage.getf_variable_info("device_manager", "it_tool_service").per_configuration
+    finally:
+        sim_devices.remove_device("it_tool_service")
+
+    check = sim_devices.check_service_url(util.SIM_GRIPPER_URL)
+    assert check.is_device and check.discovered
+    assert str(check.info.device.name) == gripper
+    sim_devices.add_service_url(util.SIM_GRIPPER_URL, "it_tool_url", [])
+    try:
+        # The URLs of discovery, not the URL typed
+        _same_as_add_device(sim_devices, "it_tool_url", gripper)
+    finally:
+        sim_devices.remove_device("it_tool_url")
+
+
+def test_check_service_url(pyri_core, raw_service):
+    check = pyri_core.check_service_url(util.RAW_SERVICE_URL)
+    assert not check.is_device and not check.discovered
+    assert check.info.root_object_type == util.RAW_SERVICE_TYPE
+    assert check.info.service_name == util.RAW_SERVICE_NAME
+    assert str(check.info.node.name) == util.RAW_SERVICE_NODE
+    assert list(check.info.urls) == [util.RAW_SERVICE_URL]
+    warnings = " ".join(check.warnings)
+    assert "no nodeid or nodename" in warnings and "localhost" in warnings
+    # Nothing was added
+    assert all(a.service_name != util.RAW_SERVICE_NAME for a in pyri_core.getf_active_devices())
+
+    check = pyri_core.check_service_url(f"{util.RAW_SERVICE_URL}&nodename={util.RAW_SERVICE_NODE}")
+    assert not any("nodeid or nodename" in w for w in check.warnings)
+
+
+@pytest.mark.parametrize(
+    "url, message",
+    [
+        ("rr+local:///?nodename=pyri_test_raw&service=raw_counter", "only work on the machine"),
+        ("http://localhost:52599?service=raw_counter", "unknown URL scheme"),
+        ("rr+tcp://localhost:52599", "no service parameter"),
+        ("rr+tcp://localhost:1?service=raw_counter", "Could not connect"),
+        ("rr+tcp://localhost:52599?service=no_such_service", "Could not connect"),
+    ],
+)
+def test_check_service_url_errors(pyri_core, raw_service, url, message):
+    t0 = time.monotonic()
+    with pytest.raises(RR.RobotRaconteurException, match=message):
+        pyri_core.check_service_url(url)
+    assert time.monotonic() - t0 < 15
+    with pytest.raises(RR.RobotRaconteurException, match=message):
+        pyri_core.add_service_url(url, "it_bad_url", [])
+    assert "it_bad_url" not in {a.nickname for a in pyri_core.getf_active_devices()}
+
+
+def test_add_service_url(pyri_core, raw_service):
+    """A raw service added by its URL is stored with that URL, and the devices states service connects to it"""
+    pyri_core.add_service_url(util.RAW_SERVICE_URL, "it_raw_url", [])
+    try:
+        info = pyri_core.getf_device_info("it_raw_url")
+        assert info.device is None
+        assert list(info.urls) == [util.RAW_SERVICE_URL]
+        assert info.root_object_type == util.RAW_SERVICE_TYPE
+
+        def connected():
+            s = _devices_state("it_raw_url")
+            return s is not None and s.connected
+
+        util.wait_for(connected, timeout=60, message="the raw service added by URL is not connected")
+    finally:
+        pyri_core.remove_device("it_raw_url")
