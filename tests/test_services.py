@@ -706,6 +706,29 @@ def test_device_manager_configurations(sim_devices, variable_storage):
     assert str(sim_devices.getf_device_info("robot").device.name) == util.SIM_DEVICES["robot"]
 
 
+def test_quiet_devices(sim_devices, variable_storage):
+    """PyRI's services are tagged pyri.quiet (PyriDeviceInfo.tags) and added with display:quiet; the sim devices are
+    not. replace_device keeps the tags of the device's variable"""
+    detected = {str(d.device.name): d for d in sim_devices.getf_detected_devices()}
+    assert "pyri.quiet" in list(detected["pyri_sandbox"].tags or [])
+    assert "pyri.quiet" not in list(detected[util.SIM_DEVICES["robot"]].tags or [])
+
+    for nickname in util.DEFAULT_DEVICES:
+        assert "display:quiet" in variable_storage.getf_variable_tags("device_manager", nickname), nickname
+    for nickname in util.SIM_DEVICES:
+        assert "display:quiet" not in variable_storage.getf_variable_tags("device_manager", nickname), nickname
+
+    variable_storage.update_variable_tags("device_manager", "sandbox", [], ["bundle:it_device_tags"])
+    try:
+        sim_devices.replace_device(detected["pyri_sandbox"].device, "sandbox", [])
+        tags = list(variable_storage.getf_variable_tags("device_manager", "sandbox"))
+        assert {"system:active_device", "display:quiet", "bundle:it_device_tags"} <= set(tags)
+        assert len(tags) == len(set(tags))
+        assert "pyri.quiet" in list(sim_devices.getf_device_info("sandbox").tags)
+    finally:
+        variable_storage.update_variable_tags("device_manager", "sandbox", ["bundle:it_device_tags"], [])
+
+
 def test_configuration_refused_while_program_runs(variable_storage, sandbox, program_master):
     """The program master marks a running program with program/program_master_running"""
     variable_storage.add_configuration("it_refused", "integration test")

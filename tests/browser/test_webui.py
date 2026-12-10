@@ -97,10 +97,38 @@ def test_webui_loads(webui):
     assert webui.page_errors == []
 
 
-def test_devices_panel(webui):
+def test_devices_panel(webui, sim_devices):
+    """PyRI's services are quiet devices: the Devices panel hides them while they are ready, until Show quiet"""
     open_panel(webui, "Devices")
+    table = webui.locator("#device_list_table tbody")
+    expect(table.locator("tr", has_text="ur5e_robot")).to_have_count(1, timeout=30000)
     for name in ["variable_storage", "sandbox", "robotics_motion"]:
-        expect(webui.get_by_text(name, exact=True).first).to_be_visible(timeout=30000)
+        expect(table.get_by_text(name, exact=True)).to_have_count(0, timeout=30000)
+    show_quiet = webui.locator("#active_devices_table .pyri-show-quiet")
+    show_quiet.click()
+    try:
+        for name in ["variable_storage", "sandbox", "robotics_motion"]:
+            expect(table.get_by_text(name, exact=True).first).to_be_visible(timeout=30000)
+        expect(table.locator("tr", has_text="variable_storage")).to_contain_text("display:quiet")
+    finally:
+        show_quiet.click()
+    expect(table.get_by_text("variable_storage", exact=True)).to_have_count(0, timeout=30000)
+
+
+def test_devices_panel_edit_tags(webui, sim_devices, variable_storage):
+    """Edit Tags in the Devices panel: display:quiet hides the ready camera"""
+    open_panel(webui, "Devices")
+    row = webui.locator("#device_list_table tbody tr", has_text="ur5e_cell_camera")
+    expect(row.locator(".device_status_text_ready")).to_have_count(1, timeout=30000)
+    try:
+        row.locator(".device_list_tags").click()
+        answer_prompt(webui, "system:active_device display:quiet")
+        expect(row).to_have_count(0, timeout=30000)
+        assert "display:quiet" in variable_storage.getf_variable_tags("device_manager", "camera")
+    finally:
+        if "display:quiet" in variable_storage.getf_variable_tags("device_manager", "camera"):
+            variable_storage.update_variable_tags("device_manager", "camera", ["display:quiet"], [])
+    expect(row).to_have_count(1, timeout=30000)
 
 
 def test_devices_panel_status(webui, sim_devices):
@@ -128,6 +156,15 @@ def test_add_device(webui, pyri_core):
     visible_button(webui, "Add Device").click()
     row = webui.locator("#add-device-modal tr", has_text="ur5e_gripper")
     expect(row).to_be_visible(timeout=60000)
+    # PyRI's services (pyri.quiet) are listed only with Show quiet
+    quiet_row = webui.locator("#add-device-modal tr", has_text="pyri_sandbox")
+    expect(quiet_row).to_have_count(0)
+    show_quiet = webui.locator("#add-device-modal .pyri-add-device-show-quiet")
+    show_quiet.click()
+    expect(quiet_row.first).to_be_visible(timeout=30000)
+    expect(quiet_row.first).to_contain_text("pyri.quiet")
+    show_quiet.click()
+    expect(quiet_row).to_have_count(0, timeout=30000)
     row.locator(".device_panel_add_device").click()
     answer_prompt(webui, "tool")
     util.wait_for(
