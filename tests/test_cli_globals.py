@@ -88,3 +88,52 @@ def test_globals_csv(variable_storage, tmp_path):
         assert v.dtype == np.int32 and v.tolist() == [[1, 2], [3, 4]]
     finally:
         _cleanup(variable_storage, NAMES)
+
+
+def test_globals_image_files(variable_storage, tmp_path):
+    """pyri-vision's PNG and JPEG formats: an image global out as a file, and back"""
+    import cv2
+
+    arr = np.zeros((30, 50, 3), dtype=np.uint8)
+    arr[:15, :, 2] = 255
+    names = ["xg_img", "xg_img2", "xg_img3"]
+    try:
+        code, text = cli("formats", "--type", "com.robotraconteur.image.CompressedImage")
+        assert code == 0 and "png" in text and "jpeg" in text and "csv" not in text, text
+        img = util.compressed_image(variable_storage, arr, ".png")
+        util.add_global(
+            variable_storage, "xg_img", "com.robotraconteur.image.CompressedImage", img, tags=["kind:image"]
+        )
+
+        # The stored PNG, unchanged
+        f = tmp_path / "img.png"
+        code, text = cli("export", str(f), "--name", "xg_img")
+        assert code == 0, text
+        assert f.read_bytes() == img.data.tobytes()
+        # As JPEG: encoded again
+        j = tmp_path / "img.jpg"
+        code, text = cli("export", str(j), "--name", "xg_img")
+        assert code == 0, text
+        assert j.read_bytes()[:3] == b"\xff\xd8\xff"
+        assert cv2.imdecode(np.frombuffer(j.read_bytes(), np.uint8), cv2.IMREAD_COLOR).shape == (30, 50, 3)
+
+        code, text = cli("import", str(f), "--as", "xg_img2")
+        assert code == 0 and "Added 1" in text, text
+        info = variable_storage.getf_variable_info("globals", "xg_img2")
+        assert info.datatype == "com.robotraconteur.image.CompressedImage" and "kind:image" in info.tags
+        v = variable_storage.getf_variable_value("globals", "xg_img2").data
+        assert (v.image_info.width, v.image_info.height) == (50, 30)
+        assert v.data.tobytes() == img.data.tobytes()
+
+        # Uncompressed
+        code, text = cli("import", str(j), "--as", "xg_img3", "--type", "com.robotraconteur.image.Image")
+        assert code == 0 and "Added 1" in text, text
+        v = variable_storage.getf_variable_value("globals", "xg_img3").data
+        assert (v.image_info.width, v.image_info.height) == (50, 30) and len(v.data) == 30 * 50 * 3
+
+        bad = tmp_path / "bad.png"
+        bad.write_bytes(b"not an image")
+        code, text = cli("import", str(bad), "--as", "xg_img3", "--overwrite")
+        assert code == 1 and "PNG" in text, text
+    finally:
+        _cleanup(variable_storage, names)

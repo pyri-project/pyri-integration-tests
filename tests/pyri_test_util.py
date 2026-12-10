@@ -7,6 +7,7 @@ import time
 import uuid
 from pathlib import Path
 
+import numpy as np
 import RobotRaconteur as RR
 from RobotRaconteur.Client import RRN
 from pyri.util.variable_storage import new_variable_definition
@@ -144,6 +145,29 @@ def add_global(var_storage, name, datatype, value, tags=()):
         ),
         True,
     )
+
+
+def compressed_image(var_storage, arr, ext=".png"):
+    """A com.robotraconteur.image.CompressedImage of a BGR array, encoded as ext (".png" or ".jpg")"""
+    import cv2
+
+    ok, enc = cv2.imencode(ext, arr)
+    assert ok
+    img = RRN.NewStructure("com.robotraconteur.image.CompressedImage", var_storage)
+    info = RRN.NewStructure("com.robotraconteur.image.ImageInfo", var_storage)
+    info.width, info.height, info.step = arr.shape[1], arr.shape[0], 0
+    # com.robotraconteur.image.ImageEncoding.compressed
+    info.encoding = 0x6000
+    img.image_info = info
+    img.data = enc
+    return img
+
+
+def decode_image(img):
+    """The BGR array of a CompressedImage"""
+    import cv2
+
+    return cv2.imdecode(np.asarray(img.data, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
 def run_procedure(sandbox, name, params=None, timeout=120):
