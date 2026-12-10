@@ -1553,7 +1553,7 @@ def test_image_editor(webui, variable_storage, pyri_logs, tmp_path):
         expect(modal.locator("select.pyri-image-editor-format")).to_have_value("png")
         # The menus work: Draw opens its submenu
         modal.locator(".tie-btn-draw").click()
-        expect(modal.locator(".tui-image-editor-menu-draw")).to_be_visible(timeout=10000)
+        expect(modal.locator(".tui-image-editor-submenu > .tui-image-editor-menu-draw")).to_be_visible(timeout=10000)
         webui.screenshot(path=pyri_logs / "image_editor.png")
         _run_editor(webui, "e => e.rotate(90)")
         expect(modal.locator(".pyri-image-editor-size")).to_have_text("30 × 50", timeout=10000)
