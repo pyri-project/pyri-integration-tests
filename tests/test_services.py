@@ -17,6 +17,21 @@ def test_default_devices_active(pyri_core):
     assert util.DEFAULT_DEVICES <= active
 
 
+def test_active_devices_wait(pyri_core):
+    active = {d.nickname for d in pyri_core.getf_active_devices()}
+    assert {d.nickname for d in pyri_core.getf_active_devices_wait(1)} == active
+    # The wait is capped below the request timeout
+    assert {d.nickname for d in pyri_core.getf_active_devices_wait(-1)} == active
+
+
+def test_startup_has_no_device_manager_errors(pyri_core, pyri_logs):
+    # The services wait for the device manager and its variable storage at startup, instead of printing a traceback
+    # for each early call
+    log = (pyri_logs / "pyri_core.txt").read_text(errors="replace")
+    assert "No clients connected" not in log
+    assert "Subscription not found" not in log
+
+
 def test_sim_devices_detected(pyri_core):
     def detected():
         names = {str(d.device.name) for d in pyri_core.getf_detected_devices()}
