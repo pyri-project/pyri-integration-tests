@@ -133,6 +133,21 @@ def sim_devices(pyri_core):
 
 
 @pytest.fixture(scope="session")
+def raw_service(pyri_env, pyri_logs):
+    """A raw Robot Raconteur service (not a device), at util.RAW_SERVICE_URL. Yields a client connection to it."""
+    log_path = pyri_logs / "raw_service.txt"
+    p = _start(
+        [sys.executable, str(Path(__file__).parent / "raw_service.py"), util.RAW_SERVICE_NODE, "52599"],
+        log_path,
+        pyri_env,
+    )
+    try:
+        yield util.wait_connect(util.RAW_SERVICE_URL, timeout=30, process=p, log_path=log_path)
+    finally:
+        _stop(p, 15)
+
+
+@pytest.fixture(scope="session")
 def variable_storage(pyri_core):
     return util.connect(util.VARIABLE_STORAGE_URL)
 

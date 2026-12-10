@@ -178,6 +178,77 @@ def test_add_device(webui, pyri_core):
     expect(webui.get_by_text("ur5e_gripper", exact=True).first).to_be_visible(timeout=30000)
 
 
+def _active_nicknames(device_manager):
+    return {d.nickname for d in device_manager.getf_active_devices()}
+
+
+def test_add_raw_service(webui, pyri_core, raw_service):
+    """Add Device → Services lists the raw services (not devices); one is added by its row, and the devices list shows
+    its service name as the device name"""
+    open_panel(webui, "Devices")
+    visible_button(webui, "Add Device").click()
+    modal = webui.locator("#add-device-modal")
+    # The raw service is not a device
+    expect(modal.locator("tr", has_text="ur5e_gripper").first).to_be_visible(timeout=60000)
+    expect(modal.locator("tr", has_text=util.RAW_SERVICE_NAME)).to_have_count(0)
+    modal.locator(".pyri-add-device-mode-services").click()
+    row = modal.locator(".pyri-add-service-table tr", has_text=util.RAW_SERVICE_NAME)
+    expect(row.first).to_be_visible(timeout=60000)
+    expect(row.first).to_contain_text(util.RAW_SERVICE_TYPE)
+    # The devices are listed with the services, marked
+    expect(modal.locator(".pyri-add-service-table tr", has_text="ur5e_gripper").first).to_contain_text("device")
+    row.first.locator(".device_panel_add_service").click()
+    answer_prompt(webui, "it_web_raw")
+    try:
+        util.wait_for(
+            lambda: "it_web_raw" in _active_nicknames(pyri_core), timeout=30, message="the raw service was not added"
+        )
+        assert pyri_core.getf_device_info("it_web_raw").device is None
+        # The device name of a raw service is its service name
+        expect(exact_cell(webui, util.RAW_SERVICE_NAME).first).to_be_visible(timeout=60000)
+    finally:
+        pyri_core.remove_device("it_web_raw")
+    # Back to the devices, for the other tests
+    visible_button(webui, "Add Device").click()
+    modal.locator(".pyri-add-device-mode-devices").click()
+    expect(modal.locator("tr", has_text="ur5e_gripper").first).to_be_visible(timeout=60000)
+    visible_button(webui, "Close").click()
+
+
+def test_add_by_url(webui, pyri_core, raw_service):
+    """Add Device → Add by URL: the device manager checks the URL, the user sees what it found and the warnings, then
+    names it. An unreachable URL shows the error and adds nothing"""
+    open_panel(webui, "Devices")
+    visible_button(webui, "Add Device").click()
+    modal = webui.locator("#add-device-modal")
+
+    modal.locator(".pyri-add-device-url").click()
+    answer_prompt(webui, "rr+tcp://localhost:1?service=raw_counter")
+    alert = webui.locator(".pyri-dialog-alert")
+    expect(alert).to_be_visible(timeout=30000)
+    expect(alert).to_contain_text("Could not connect")
+    alert.locator(".pyri-dialog-ok").click()
+    expect(alert).to_have_count(0)
+    assert not any(d.service_name == util.RAW_SERVICE_NAME for d in pyri_core.getf_active_devices())
+
+    modal.locator(".pyri-add-device-url").click()
+    answer_prompt(webui, util.RAW_SERVICE_URL)
+    confirm = webui.locator(".pyri-dialog-confirm")
+    expect(confirm).to_be_visible(timeout=30000)
+    expect(confirm).to_contain_text("Raw service")
+    expect(confirm).to_contain_text(util.RAW_SERVICE_TYPE)
+    expect(confirm).to_contain_text("no nodeid or nodename")
+    confirm.locator(".pyri-dialog-ok").click()
+    answer_prompt(webui, "it_web_url")
+    try:
+        util.wait_for(
+            lambda: "it_web_url" in _active_nicknames(pyri_core), timeout=30, message="the service was not added"
+        )
+        assert list(pyri_core.getf_device_info("it_web_url").urls) == [util.RAW_SERVICE_URL]
+    finally:
+        pyri_core.remove_device("it_web_url")
+
+
 def test_pyri_procedure(webui):
     """Create a PyRI procedure in the editor, save it and run it, and see its output in the Output panel"""
     open_panel(webui, "Procedures")

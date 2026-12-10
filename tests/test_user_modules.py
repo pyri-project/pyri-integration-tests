@@ -545,3 +545,34 @@ def test_sandbox_functions_module_field(cell_modules, sandbox):
     functions = {f["name"]: f for f in json.loads(sandbox.getf_sandbox_functions())["all_functions"]}
     assert functions["um_add"]["module"] == "um_cell_utils"
     assert functions["time_wait"]["module"] is None
+
+
+def test_counter_module(pyri_core, raw_service, variable_storage, sandbox):
+    """The example user module tests/user_modules/counter_cell.py drives the raw counter service, added as a device by
+    its URL: procedures call its sandbox functions, and its procedure runs by name"""
+    from pathlib import Path
+
+    src = (Path(__file__).parent / "user_modules" / "counter_cell.py").read_text()
+    util.add_user_module(variable_storage, "counter_cell", src)
+    pyri_core.add_service_url(util.RAW_SERVICE_URL, "counter", [])
+    try:
+        start = int(raw_service.count)
+        res = util.run_procedure(sandbox, "counter_cell.count_up", ["2"])
+        assert res.result_code == "DONE"
+        assert int(raw_service.count) == start + 2
+        assert util.run_procedure(sandbox, "counter_cell.count_up", ["0"]).result_code == "EMPTY"
+
+        util.add_procedure(
+            variable_storage,
+            "test_counter_calls",
+            "def test_counter_calls():\n"
+            "    before = counter_get()\n"
+            "    after = counter_increment('counter')\n"
+            "    proc_result_set('OK' if after == before + 1 else 'BAD')\n",
+            "pyri",
+        )
+        assert util.run_procedure(sandbox, "test_counter_calls").result_code == "OK"
+        assert int(raw_service.count) == start + 3
+    finally:
+        pyri_core.remove_device("counter")
+        variable_storage.delete_variable("user_module", "counter_cell")
