@@ -1503,6 +1503,149 @@ def test_globals_import_from_elsewhere(webui, variable_storage, pyri_logs):
                 pass
 
 
+_COMPRESSED_IMAGE = "com.robotraconteur.image.CompressedImage"
+
+
+def _image_editor(webui):
+    """The open image editor, once its image is loaded"""
+    modal = webui.locator("#pyri_image_editor")
+    expect(modal).to_be_visible(timeout=60000)
+    expect(modal.locator(".pyri-image-editor-save")).to_be_enabled(timeout=60000)
+    expect(modal.locator(".tui-image-editor-canvas-container canvas").first).to_be_visible(timeout=30000)
+    return modal
+
+
+def _run_editor(webui, script):
+    """Run script(editor), a JavaScript function, on the open editor's TOAST UI ImageEditor"""
+    return webui.locator("#pyri_image_editor_el").evaluate(f"async el => await ({script})(el.pyriImageEditor)")
+
+
+def _stored_image(variable_storage, name):
+    return variable_storage.getf_variable_value("globals", name).data
+
+
+def _wait_for_image(webui, variable_storage, name, size, timeout_ms=30000):
+    for _ in range(timeout_ms // 200):
+        try:
+            img = _stored_image(variable_storage, name)
+            if (img.image_info.width, img.image_info.height) == size:
+                return img
+        except Exception:
+            pass
+        webui.wait_for_timeout(200)
+    assert False, f"{name} is not {size}"
+
+
+def test_image_editor(webui, variable_storage, pyri_logs, tmp_path):
+    """Image globals open in the image editor (TOAST UI Image Editor): Save replaces the image, Save as New adds one,
+    Cancel asks before discarding changes, and New Variable > Image starts from a blank image. Export saves an image
+    as a PNG file"""
+    names = ["web_img", "web_img_new", "web_img_blank"]
+    arr = np.zeros((30, 50, 3), dtype=np.uint8)
+    arr[:, :25] = (255, 0, 0)
+    try:
+        util.add_global(
+            variable_storage, "web_img", _COMPRESSED_IMAGE, util.compressed_image(variable_storage, arr), ["kind:image"]
+        )
+        _edit_global(webui, "web_img")
+        modal = _image_editor(webui)
+        expect(modal.locator(".pyri-image-editor-size")).to_have_text("50 × 30")
+        expect(modal.locator("select.pyri-image-editor-format")).to_have_value("png")
+        # The menus work: Draw opens its submenu
+        modal.locator(".tie-btn-draw").click()
+        expect(modal.locator(".tui-image-editor-submenu > .tui-image-editor-menu-draw")).to_be_visible(timeout=10000)
+        webui.screenshot(path=pyri_logs / "image_editor.png")
+        # Every icon is drawn: the editor's references resolve to the sprites in the dialog (tui-image-editor's, and
+        # the zoom icons its sprites miss)
+        unresolved = modal.evaluate(
+            """el => [...new Set([...el.querySelectorAll(".tui-image-editor-container use")]
+                .map(u => u.getAttribute("xlink:href") || u.getAttribute("href") || "")
+                .filter(h => !h.startsWith("#") || !document.getElementById(h.slice(1))))]"""
+        )
+        assert unresolved == []
+        _run_editor(webui, "e => e.rotate(90)")
+        expect(modal.locator(".pyri-image-editor-size")).to_have_text("30 × 50", timeout=10000)
+        modal.locator(".pyri-image-editor-save").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        img = _wait_for_image(webui, variable_storage, "web_img", (30, 50))
+        decoded = util.decode_image(img)
+        assert decoded.shape == (50, 30, 3)
+        # Rotated clockwise: the blue half (left) is now the top
+        assert decoded[5, 15, 0] > 200 and decoded[45, 15, 0] < 50
+        assert bytes(img.data[:4]) == b"\x89PNG"
+        assert "kind:image" in variable_storage.getf_variable_info("globals", "web_img").tags
+
+        # Save as New, as JPEG
+        _edit_global(webui, "web_img")
+        modal = _image_editor(webui)
+        _run_editor(webui, "e => e.flipX()")
+        modal.locator("select.pyri-image-editor-format").select_option("jpeg")
+        modal.locator(".pyri-image-editor-save-new").click()
+        answer_picker(webui, "web_img_new", listed=False)
+        alert = _dialog(webui, "alert")
+        expect(alert.locator(".pyri-dialog-message")).to_contain_text('Image "web_img_new" saved')
+        alert.locator(".pyri-dialog-ok").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        new = _wait_for_image(webui, variable_storage, "web_img_new", (30, 50))
+        assert bytes(new.data[:3]) == b"\xff\xd8\xff"
+        assert "kind:image" in variable_storage.getf_variable_info("globals", "web_img_new").tags
+        # The original is unchanged
+        assert _stored_image(variable_storage, "web_img").data.tobytes() == img.data.tobytes()
+
+        # Cancel with changes asks first
+        _edit_global(webui, "web_img")
+        modal = _image_editor(webui)
+        _run_editor(webui, "e => e.flipY()")
+        modal.locator(".pyri-image-editor-cancel").click()
+        confirm = _dialog(webui, "confirm")
+        expect(confirm.locator(".pyri-dialog-message")).to_contain_text("Discard the changes")
+        confirm.locator(".pyri-dialog-ok").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        assert _stored_image(variable_storage, "web_img").data.tobytes() == img.data.tobytes()
+
+        # New Variable > Image, from a blank image
+        form = _new_global(webui, "Image", "web_img_blank")
+        form.locator(".pyri-dialog-field-source select").select_option("blank")
+        form.locator(".pyri-dialog-field-width input").fill("64")
+        form.locator(".pyri-dialog-field-height input").fill("48")
+        form.locator(".pyri-dialog-ok").click()
+        modal = _image_editor(webui)
+        expect(modal.locator(".modal-title")).to_contain_text('New Image "web_img_blank"')
+        expect(modal.locator(".pyri-image-editor-size")).to_have_text("64 × 48")
+        _run_editor(
+            webui,
+            "e => e.addShape('rect', {fill: '#00ff00', stroke: '#00ff00', strokeWidth: 0, width: 20, height: 20,"
+            " left: 32, top: 24, isRegular: true})",
+        )
+        modal.locator(".pyri-image-editor-save").click()
+        expect(modal).to_be_hidden(timeout=30000)
+        blank = _wait_for_image(webui, variable_storage, "web_img_blank", (64, 48))
+        decoded = util.decode_image(blank)
+        assert tuple(decoded[2, 2]) == (255, 255, 255)
+        assert decoded[24, 32, 1] > 200 and decoded[24, 32, 2] < 50
+        info = variable_storage.getf_variable_info("globals", "web_img_blank")
+        assert "kind:image" in info.tags
+
+        # Export as a PNG file
+        expect(exact_cell(webui, "web_img")).to_have_count(1, timeout=30000)
+        _select_global(webui, "web_img")
+        visible_button(webui, "Export").click()
+        dialog = _form(webui)
+        dialog.locator(".pyri-dialog-field-format select").select_option("png")
+        dialog.locator(".pyri-dialog-field-filename input").fill("web_img.png")
+        with webui.expect_download(timeout=60000) as d:
+            dialog.locator(".pyri-dialog-ok").click()
+        path = tmp_path / "web_img.png"
+        d.value.save_as(path)
+        assert path.read_bytes() == img.data.tobytes()
+    finally:
+        for n in names:
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
+
+
 def test_no_console_tracebacks(webui):
     """No Python tracebacks were printed to the browser console by the tests above (the WebUI prints the exceptions
     it catches)"""
