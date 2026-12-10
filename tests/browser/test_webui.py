@@ -102,6 +102,9 @@ def test_devices_panel(webui, sim_devices):
     open_panel(webui, "Devices")
     table = webui.locator("#device_list_table tbody")
     expect(table.locator("tr", has_text="ur5e_robot")).to_have_count(1, timeout=30000)
+    # The table's toolbar buttons have Font Awesome icons (bootstrap-table guessed Bootstrap 5's, which aren't loaded)
+    for button in ("toggle", "clearSearch"):
+        expect(webui.locator(f"#active_devices_table button[name={button}] i.fa")).to_have_count(1)
     for name in ["variable_storage", "sandbox", "robotics_motion"]:
         expect(table.get_by_text(name, exact=True)).to_have_count(0, timeout=30000)
     show_quiet = webui.locator("#active_devices_table .pyri-show-quiet")
