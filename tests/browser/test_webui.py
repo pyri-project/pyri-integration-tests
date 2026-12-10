@@ -536,6 +536,11 @@ def test_globals_bundles_and_show_quiet(webui, variable_storage, pyri_logs):
         webui.locator("button[name=toggle]:visible").first.click()
         toggle.click()
         expect(cell("web_bundle_a")).to_have_count(0, timeout=10000)
+        # The ▸ in the Bundle column toggles too (▾ when shown)
+        bundle_row.locator(".pyri-bundle-twistie", has_text="▸").click()
+        expect(cell("web_bundle_a")).to_have_count(1, timeout=10000)
+        bundle_row.locator(".pyri-bundle-twistie", has_text="▾").click()
+        expect(cell("web_bundle_a")).to_have_count(0, timeout=10000)
 
         show_quiet = webui.locator(".pyri-show-quiet:visible")
         show_quiet.click()
