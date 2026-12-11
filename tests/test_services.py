@@ -721,6 +721,38 @@ def test_device_manager_configurations(sim_devices, variable_storage):
     assert str(sim_devices.getf_device_info("robot").device.name) == util.SIM_DEVICES["robot"]
 
 
+def test_devices_states_after_a_quick_configuration_switch(sim_devices, variable_storage):
+    """Switching to another configuration and back removes the robot and adds it again, maybe between two of the
+    devices states service's refreshes (every second): afterwards the service still reports the robot connected, with
+    its state"""
+    devices_states = util.connect(util.DEVICES_STATES_URL)
+
+    def robot_state():
+        s = devices_states.devices_states.PeekInValue()[0].devices_states.get("robot")
+        if s is None:
+            return None
+        return s.connected, [e.type for e in (s.state or [])]
+
+    def robot_ok():
+        s = robot_state()
+        return s is not None and s[0] and "com.robotraconteur.robotics.robot.RobotState" in s[1]
+
+    util.wait_for(robot_ok, timeout=30, message="the robot's state is not reported")
+    variable_storage.add_configuration("it_quick", "integration test")
+    try:
+        for i in range(10):
+            variable_storage.setf_current_configuration("it_quick")
+            time.sleep(0.1 * (i % 4))
+            variable_storage.setf_current_configuration("default")
+            try:
+                util.wait_for(robot_ok, timeout=15, message=f"the robot's state after switch {i}")
+            except TimeoutError as e:
+                raise AssertionError(f"{e}: devices_states has robot (connected, state types) {robot_state()}")
+    finally:
+        variable_storage.setf_current_configuration("default")
+        variable_storage.delete_configuration("it_quick")
+
+
 def test_quiet_devices(sim_devices, variable_storage):
     """PyRI's services are tagged pyri.quiet (PyriDeviceInfo.tags) and added with display:quiet; the sim devices are
     not. replace_device keeps the tags of the device's variable"""
