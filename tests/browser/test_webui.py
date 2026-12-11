@@ -1812,6 +1812,16 @@ def test_pyri_editor_insert_procedure(webui, variable_storage):
         expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
         select.select_option(target)
         expect(modal).to_contain_text("Insert target doc")
+        # The whole dialog, its buttons included, is in the window (after the dialog's fade in)
+        modal.locator(".modal-dialog").evaluate(
+            "d => Promise.all(d.getAnimations().map(a => a.finished)).then(() => getComputedStyle(d).transform)"
+        )
+        page_height = webui.evaluate("() => window.innerHeight")
+        for part in (".modal-content", ".modal-footer", ".pyri-insert-function-doc"):
+            box = modal.locator(part).bounding_box()
+            assert box["y"] >= 0 and box["y"] + box["height"] <= page_height, f"{part} {box} outside {page_height}"
+        content, footer = (modal.locator(p).bounding_box() for p in (".modal-content", ".modal-footer"))
+        assert footer["y"] + footer["height"] <= content["y"] + content["height"] + 1, (footer, content)
         modal.locator("button", has_text="Insert").click()
         frame.wait_for_function(f"getValue().includes('{target}(count, label)')", timeout=30000)
     finally:
