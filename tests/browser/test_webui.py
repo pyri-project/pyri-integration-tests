@@ -1013,8 +1013,23 @@ def test_globals_joint_pose_dialogs(webui, sim_devices, variable_storage, pyri_l
     original = np.array([0.1234567890123, -1.0, 1.5, -0.5, 0.25, 3.0])
     util.add_global(variable_storage, "web_jp_edit", "double[]", original, tags=["kind:joint_pose"])
     try:
-        # New: from the robot's current position, which the angles field starts with
-        dialog = _new_global(webui, "Joint Pose", "web_jp_robot")
+        # New: from the robot's current position, which the angles field starts with. The dialog offers it once the
+        # browser has the robot's state: after earlier tests add the robot again, the Jogging panel lists it sooner
+        for _ in range(30):
+            dialog = _new_global(webui, "Joint Pose", "web_jp_robot")
+            if dialog.locator(".pyri-dialog-field-source select").count():
+                break
+            dialog.locator(".pyri-dialog-cancel").click()
+            expect(dialog).to_have_count(0)
+            webui.wait_for_timeout(1000)
+        else:
+            # Tells whether the devices states service has the robot's state, or only the browser lacks it
+            st = util.connect(util.DEVICES_STATES_URL).devices_states.PeekInValue()[0].devices_states.get("robot")
+            server = None if st is None else (st.connected, st.ready, [e.type for e in (st.state or [])])
+            assert False, (
+                "The New Joint Pose dialog never offered the robot's current position. devices_states has robot "
+                f"(connected, ready, state types): {server}"
+            )
         prefilled = dialog.locator(".pyri-dialog-field-value .pyri-dialog-input").input_value()
         robot_deg = [float(x) for x in prefilled.split(",")]
         assert len(robot_deg) == 6, prefilled
