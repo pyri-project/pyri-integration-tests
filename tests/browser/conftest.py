@@ -59,3 +59,24 @@ def webui(browser, webui_url, pyri_logs, request):
         log_name = f"browser_console_{request.module.__name__.rsplit('.', 1)[-1]}.txt"
         (pyri_logs / log_name).write_text("\n".join(console), encoding="utf-8")
         context.close()
+
+
+@pytest.fixture(autouse=True)
+def close_leftover_dialogs(request):
+    """After a test that uses the shared WebUI page, cancel the in-page dialogs it left open (a failed test stops
+    halfway through one): their backdrop takes the clicks of every test after it"""
+    yield
+    if "webui" not in request.fixturenames:
+        return
+    page = request.getfixturevalue("webui")
+    backdrops = page.locator(".pyri-dialog-backdrop")
+    try:
+        for _ in range(10):
+            if backdrops.count() == 0:
+                return
+            backdrops.last.locator(".pyri-dialog-cancel, .pyri-dialog-ok").first.click(timeout=5000)
+            page.wait_for_timeout(200)
+    except Exception:
+        pass
+    # A dialog that doesn't close: take it out of the page
+    page.evaluate("() => document.querySelectorAll('.pyri-dialog-backdrop').forEach((e) => e.remove())")

@@ -174,10 +174,23 @@ def test_debugpy_and_the_pyri_debugger_together(variable_storage, debugpy_sandbo
         assert s["frames"][-1][:4] == ("procedure", "it_debugpy_proc", "it_debugpy_proc", 3)
         a = [v for v in debug.getf_frame_variables(s["pause_id"], 0, "locals") if v.name == "a"]
         assert a and a[0].value == "7"
-        debug.resume()
+        # From a thread: when debugpy stops at the plugin breakpoint it suspends all the sandbox's threads, which can
+        # catch the one still returning from resume(), so resume() may not return until debugpy continues
+        resumed = {}
+
+        def resume():
+            try:
+                resumed["res"] = debug.resume()
+            except Exception as e:
+                resumed["error"] = e
+
+        resume_thread = threading.Thread(target=resume, daemon=True)
+        resume_thread.start()
         thread_id, local_vars = _wait_plugin_stop(dap, plugin_file, bp_line)
         assert local_vars["scaled"] == "21"
         dap.request("continue", {"threadId": thread_id})
+        resume_thread.join(60)
+        assert "res" in resumed, resumed or "resume() did not return after debugpy continued"
         t.join(60)
         assert "error" not in result, result
         assert list(result["res"].printed) == ["21"]
