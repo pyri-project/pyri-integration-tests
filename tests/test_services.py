@@ -236,6 +236,54 @@ def test_sandbox_output_starts_at_getf_output(variable_storage, sandbox):
     assert any("output start error" in o for o in out)
 
 
+def _last_run_number(sandbox):
+    gen = sandbox.getf_execution_state()
+    try:
+        return gen.Next().procedure_run_number
+    finally:
+        gen.Close()
+
+
+def test_sandbox_output_run_number(variable_storage, sandbox):
+    """Each output names its run: the procedure_run_number of getf_execution_state, for the start, print, error and
+    end outputs"""
+    util.add_procedure(
+        variable_storage, "test_run_number_ok", "def test_run_number_ok():\n    print('ok run')\n", "pyri"
+    )
+    util.add_procedure(
+        variable_storage,
+        "test_run_number_fail",
+        "def test_run_number_fail():\n    print('fail run')\n    raise ValueError('run number error')\n",
+        "pyri",
+    )
+    gen = sandbox.getf_output()
+    try:
+        gen.Next()
+        util.run_procedure(sandbox, "test_run_number_ok")
+        ok_run = _last_run_number(sandbox)
+        with pytest.raises(Exception, match="run number error"):
+            util.run_procedure(sandbox, "test_run_number_fail")
+        fail_run = _last_run_number(sandbox)
+        out = []
+        t_end = time.monotonic() + 30
+        while time.monotonic() < t_end and not any("run number error" in o.output for o in out):
+            out.extend(gen.Next().output_list)
+    finally:
+        gen.Close()
+
+    assert ok_run > 0 and fail_run == ok_run + 1
+    ok = [o for o in out if o.procedure_name == "test_run_number_ok"]
+    fail = [o for o in out if o.procedure_name == "test_run_number_fail"]
+    assert [o.output for o in ok] == [
+        'Procedure "test_run_number_ok" started',
+        "ok run",
+        'Procedure "test_run_number_ok" complete',
+    ]
+    assert {o.procedure_run_number for o in ok} == {ok_run}
+    assert "fail run" in [o.output for o in fail] and any("run number error" in o.output for o in fail)
+    assert {o.procedure_run_number for o in fail} == {fail_run}
+
+
 def test_sandbox_restricted(variable_storage, sandbox):
     """The sandbox does not let procedures import modules"""
     util.add_procedure(variable_storage, "test_restricted", "def test_restricted():\n    import os\n", "pyri")

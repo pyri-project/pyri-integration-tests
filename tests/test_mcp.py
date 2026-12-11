@@ -193,13 +193,13 @@ def test_mcp_user_module_checkout(mcp_server, variable_storage, sandbox):
         info = variable_storage.getf_variable_info("user_module", UM_NAME)
         assert list(info.tags) == ["user_module:python"]
         assert r["uid"] == info.uid
-        assert not [d for d in r["diagnostics"] if UM_NAME in d]
+        assert not [d for d in r["diagnostics"] if UM_NAME in d["text"]]
 
         with open(r["path"], "w") as f:
             f.write(UM_SRC)
         w = _result(await client.call_tool("write_user_module", {"name": UM_NAME}))
         assert w["result"] == "written"
-        assert not [d for d in w["diagnostics"] if UM_NAME in d], w["diagnostics"]
+        assert not [d for d in w["diagnostics"] if UM_NAME in d["text"]], w["diagnostics"]
         assert variable_storage.getf_variable_value("user_module", UM_NAME).data == UM_SRC
 
         [m] = [m for m in _result(await client.call_tool("list_user_modules", {})) if m["name"] == UM_NAME]
@@ -226,9 +226,12 @@ def test_mcp_user_module_checkout(mcp_server, variable_storage, sandbox):
             f.write(UM_SRC + "\nraise RuntimeError('mcp module is broken')\n")
         w = _result(await client.call_tool("write_user_module", {"name": UM_NAME}))
         assert w["result"] == "written"
-        [d] = [d for d in w["diagnostics"] if UM_NAME in d]
-        assert f'User module "{UM_NAME}" failed to load' in d
-        assert "mcp module is broken" in d
+        [d] = [d for d in w["diagnostics"] if UM_NAME in d["text"]]
+        assert d["message"] == f'User module "{UM_NAME}" failed to load: RuntimeError: mcp module is broken'
+        # On the raise, the last line of the file
+        broken_src = UM_SRC + "\nraise RuntimeError('mcp module is broken')\n"
+        assert (d["source_type"], d["source_name"]) == ("user_module", UM_NAME)
+        assert d["line"] == len(broken_src.splitlines())
         [m] = [m for m in _result(await client.call_tool("list_user_modules", {})) if m["name"] == UM_NAME]
         assert m["diagnostics"] == [d]
         assert m["procedures"] == []
