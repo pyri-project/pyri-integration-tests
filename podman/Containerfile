@@ -27,8 +27,8 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install --root-user-action=ig
         "robotraconteur-mini-training-sim>=0.3.0" \
         # pyri-mcp (the MCP server; mcp 2 renamed FastMCP to MCPServer)
         "mcp>=2.3,<3" \
-        # Tests
-        pytest
+        # Tests (debugpy: a plugin developer's debugger, tests/test_plugin_debugpy.py)
+        pytest debugpy
 
 FROM base AS browser
 # The tests set HOME, so the browsers go in a fixed directory
