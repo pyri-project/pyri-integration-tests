@@ -1023,7 +1023,13 @@ def test_globals_joint_pose_dialogs(webui, sim_devices, variable_storage, pyri_l
             expect(dialog).to_have_count(0)
             webui.wait_for_timeout(1000)
         else:
-            assert False, "The New Joint Pose dialog never offered the robot's current position"
+            # Tells whether the devices states service has the robot's state, or only the browser lacks it
+            st = util.connect(util.DEVICES_STATES_URL).devices_states.PeekInValue()[0].devices_states.get("robot")
+            server = None if st is None else (st.connected, st.ready, [e.type for e in (st.state or [])])
+            assert False, (
+                "The New Joint Pose dialog never offered the robot's current position. devices_states has robot "
+                f"(connected, ready, state types): {server}"
+            )
         prefilled = dialog.locator(".pyri-dialog-field-value .pyri-dialog-input").input_value()
         robot_deg = [float(x) for x in prefilled.split(",")]
         assert len(robot_deg) == 6, prefilled
