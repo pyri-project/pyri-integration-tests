@@ -9,6 +9,7 @@ import pytest
 import RobotRaconteur as RR
 
 import pyri_test_util as util
+from pyri.util.procedures import ACTION_STATUS_COMPLETE, ACTION_STATUS_RUNNING
 from pyri.util.variable_storage import new_variable_definition
 
 
@@ -245,8 +246,8 @@ def _last_run_number(sandbox):
 
 
 def test_sandbox_output_run_number(variable_storage, sandbox):
-    """Each output names its run: the procedure_run_number of getf_execution_state, for the start, print, error and
-    end outputs"""
+    """Each output names its run: the procedure_run_number that execute_procedure's first status and
+    getf_execution_state report, for the start, print, error and end outputs"""
     util.add_procedure(
         variable_storage, "test_run_number_ok", "def test_run_number_ok():\n    print('ok run')\n", "pyri"
     )
@@ -259,11 +260,23 @@ def test_sandbox_output_run_number(variable_storage, sandbox):
     gen = sandbox.getf_output()
     try:
         gen.Next()
-        util.run_procedure(sandbox, "test_run_number_ok")
-        ok_run = _last_run_number(sandbox)
+        # The first status of execute_procedure comes before the run starts, with its number; the result has it too
+        ok_gen = sandbox.execute_procedure("test_run_number_ok", [])
+        first = ok_gen.Next()
+        assert first.action_status == ACTION_STATUS_RUNNING and list(first.printed) == []
+        ok_run = first.procedure_run_number
+        res = ok_gen.Next()
+        assert res.action_status == ACTION_STATUS_COMPLETE and res.procedure_run_number == ok_run
+        assert list(res.printed) == ["ok run"]
+        ok_gen.Close()
+        assert _last_run_number(sandbox) == ok_run
+
+        # A failed run raises from the second Next(), but the client already knows its number
+        fail_gen = sandbox.execute_procedure("test_run_number_fail", [])
+        fail_run = fail_gen.Next().procedure_run_number
         with pytest.raises(Exception, match="run number error"):
-            util.run_procedure(sandbox, "test_run_number_fail")
-        fail_run = _last_run_number(sandbox)
+            fail_gen.Next()
+        assert _last_run_number(sandbox) == fail_run
         out = []
         t_end = time.monotonic() + 30
         while time.monotonic() < t_end and not any("run number error" in o.output for o in out):
