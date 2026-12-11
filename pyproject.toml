@@ -1,7 +1,7 @@
 [project]
 name = "pyri-integration-tests"
 version = "0.5.0"
-description = "PyRI Teach Pendant integration and end-to-end tests"
+description = "PyRI Robotics Programming Environment: integration and end-to-end tests"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

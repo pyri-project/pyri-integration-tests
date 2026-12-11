@@ -1,6 +1,6 @@
 # PyRI Integration Tests
 
-Integration and end-to-end tests for the PyRI Open Source Teach Pendant. The unit tests for each package live in that
+Integration and end-to-end tests for the PyRI Robotics Programming Environment. The unit tests for each package live in that
 package's folder. This repository tests the packages working together:
 
 - **Service tests:** start `pyri-core` and the
