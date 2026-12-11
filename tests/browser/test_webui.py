@@ -212,6 +212,37 @@ def assert_modal_in_window(page, modal):
     assert footer["bottom"] <= content["bottom"] + 1, f"buttons {footer} below {content}"
 
 
+def assert_body_scrolls_once(modal, overflows=True):
+    """The dialog's body has one scroller (none allowed if not overflows), which lies in the body: scrolled to its
+    end, the last row is in the body. Nested scrollers cut the inner one off, so the mouse wheel could not reach the last rows"""
+    result = modal.evaluate(
+        """m => {
+            const body = m.querySelector('.modal-body');
+            const scrollers = [...body.querySelectorAll('*')].filter(e => {
+                const o = getComputedStyle(e).overflowY;
+                return (o == 'auto' || o == 'scroll') && e.scrollHeight > e.clientHeight + 1;
+            });
+            const out = {count: scrollers.length, body: body.getBoundingClientRect().toJSON()};
+            if (scrollers.length == 1) {
+                const s = scrollers[0];
+                s.scrollTop = s.scrollHeight;
+                out.scroller = s.getBoundingClientRect().toJSON();
+                const rows = s.querySelectorAll('tbody tr');
+                out.last_row = rows[rows.length - 1].getBoundingClientRect().toJSON();
+                s.scrollTop = 0;
+            }
+            return out;
+        }"""
+    )
+    if not overflows and result["count"] == 0:
+        return
+    assert result["count"] == 1, f"{result['count']} scrollers in the dialog body"
+    body = result["body"]
+    for name in ("scroller", "last_row"):
+        box = result[name]
+        assert box["top"] >= body["top"] - 1 and box["bottom"] <= body["bottom"] + 1, f"{name} {box} outside {body}"
+
+
 def test_add_device(webui, pyri_core):
     """Add the simulator's gripper with the Add Device dialog"""
     if "tool" in {d.nickname for d in pyri_core.getf_active_devices()}:
@@ -228,6 +259,8 @@ def test_add_device(webui, pyri_core):
     show_quiet.click()
     expect(quiet_row.first).to_be_visible(timeout=30000)
     expect(quiet_row.first).to_contain_text("pyri.quiet")
+    # The long list scrolls in the dialog, to its last row
+    assert_body_scrolls_once(webui.locator("#add-device-modal"))
     show_quiet.click()
     expect(quiet_row).to_have_count(0, timeout=30000)
     row.locator(".device_panel_add_device").click()
@@ -2144,6 +2177,7 @@ def test_dialogs_fit_small_window(webui, sim_devices, variable_storage):
         expect(modal).to_be_visible(timeout=30000)
         expect(modal).to_contain_text("Root Object Type", timeout=30000)
         assert_modal_in_window(webui, modal)
+        assert_body_scrolls_once(modal, overflows=False)
         modal.locator(".modal-footer button", has_text="Close").click()
         expect(modal).to_be_hidden(timeout=30000)
 
