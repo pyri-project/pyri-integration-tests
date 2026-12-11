@@ -150,6 +150,44 @@ def test_devices_panel_status(webui, sim_devices):
     expect(row).to_contain_text("Robot", timeout=30000)
 
 
+def test_devices_panel_rebuild_keeps_status(webui, sim_devices):
+    """Rebuilding the Devices table (here by Show quiet) does not show the ready devices "disconnected" for an update"""
+    open_panel(webui, "Devices")
+    table = webui.locator("#device_list_table tbody")
+    for name in util.SIM_DEVICES.values():
+        row = table.locator("tr", has_text=name)
+        expect(row.locator(".device_status_text_ready")).to_have_count(1, timeout=30000)
+    # Record any sim device row shown not ready while the table is rebuilt
+    table.evaluate(
+        """(tbody, names) => {
+            window.pyri_test_status_flash = [];
+            const check = () => {
+                for (const tr of tbody.querySelectorAll("tr")) {
+                    if (names.some(n => tr.textContent.includes(n)) && !tr.querySelector(".device_status_text_ready")) {
+                        window.pyri_test_status_flash.push(tr.textContent);
+                    }
+                }
+            };
+            window.pyri_test_status_observer = new MutationObserver(check);
+            window.pyri_test_status_observer.observe(tbody, {childList: true, subtree: true, characterData: true,
+                                                             attributes: true});
+        }""",
+        list(util.SIM_DEVICES.values()),
+    )
+    show_quiet = webui.locator("#active_devices_table .pyri-show-quiet")
+    show_quiet.click()
+    try:
+        expect(table.get_by_text("variable_storage", exact=True).first).to_be_visible(timeout=30000)
+    finally:
+        show_quiet.click()
+    expect(table.get_by_text("variable_storage", exact=True)).to_have_count(0, timeout=30000)
+    webui.wait_for_timeout(1500)
+    flashes = webui.evaluate(
+        "() => { window.pyri_test_status_observer.disconnect(); return window.pyri_test_status_flash; }"
+    )
+    assert flashes == []
+
+
 def test_program_main_highlight(webui):
     """The Main panel highlights the program's current step (the start marker, before the program runs) from the
     program master state"""
