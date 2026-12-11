@@ -218,6 +218,7 @@ def _collect_output(sandbox, stop_text, timeout=60):
     """Collect the sandbox output in a thread until an output contains stop_text"""
     out = []
     gen = sandbox.getf_output()
+    gen.Next()  # returns at once: the generator is attached, and gets all output from here on
 
     def run():
         t_end = time.monotonic() + timeout
@@ -230,7 +231,6 @@ def _collect_output(sandbox, stop_text, timeout=60):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    time.sleep(1.0)
     return out, t
 
 

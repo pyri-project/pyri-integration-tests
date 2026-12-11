@@ -208,6 +208,34 @@ def test_sandbox_print_multiple_values(variable_storage, sandbox):
     assert list(res.printed) == ["sum 5 [1, 2]", "a, b"]
 
 
+def test_sandbox_output_starts_at_getf_output(variable_storage, sandbox):
+    """getf_output sends the output made after it was called, even output made before its first Next(); that first
+    Next() returns at once"""
+    util.add_procedure(
+        variable_storage,
+        "test_output_start",
+        "def test_output_start():\n    print('output start marker')\n    raise ValueError('output start error')\n",
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage, "test_output_before", "def test_output_before():\n    print('before')\n", "pyri"
+    )
+    util.run_procedure(sandbox, "test_output_before")
+
+    gen = sandbox.getf_output()
+    try:
+        with pytest.raises(Exception, match="output start error"):
+            util.run_procedure(sandbox, "test_output_start")
+        t = time.monotonic()
+        out = [o.output for o in gen.Next().output_list]
+        assert time.monotonic() - t < 2
+    finally:
+        gen.Close()
+    assert "before" not in out
+    assert "output start marker" in out
+    assert any("output start error" in o for o in out)
+
+
 def test_sandbox_restricted(variable_storage, sandbox):
     """The sandbox does not let procedures import modules"""
     util.add_procedure(variable_storage, "test_restricted", "def test_restricted():\n    import os\n", "pyri")
