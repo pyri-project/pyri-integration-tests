@@ -345,12 +345,26 @@ def test_sandbox_lists(cell_modules, variable_storage, sandbox):
     assert {"kind": "block", "type": "procedure_call_um_cell_utils__goto_slot"} in sub["um_cell_utils"]["contents"]
 
     # The lists follow changes
-    util.add_user_module(variable_storage, "um_listed_broken", "def broken(:\n")
+    util.add_user_module(variable_storage, "um_listed_broken", "X = 1\ndef broken(:\n")
     try:
-        assert any("um_listed_broken" in d for d in json.loads(sandbox.getf_user_module_diagnostics()))
+        diagnostics = json.loads(sandbox.getf_user_module_diagnostics())
+        [d] = [d for d in diagnostics if d["source_name"] == "um_listed_broken"]
+        # A record with the source, line and column, so clients don't parse the text
+        assert (d["source_type"], d["line"]) == ("user_module", 2) and d["column"] > 0
+        assert d["message"].startswith('User module "um_listed_broken" failed to load: SyntaxError')
+        assert "Traceback" in d["text"] and d["related"] == []
     finally:
         variable_storage.delete_variable("user_module", "um_listed_broken")
-    assert not any("um_listed_broken" in d for d in json.loads(sandbox.getf_user_module_diagnostics()))
+    assert not any(d["source_name"] == "um_listed_broken" for d in json.loads(sandbox.getf_user_module_diagnostics()))
+
+    # A stored procedure that can't be parsed: a record on the procedure
+    util.add_procedure(variable_storage, "test_um_bad_proc", "def test_um_bad_proc():\n    x = (\n", "pyri")
+    try:
+        diagnostics = json.loads(sandbox.getf_user_module_diagnostics())
+        [d] = [d for d in diagnostics if d["source_name"] == "test_um_bad_proc"]
+        assert d["source_type"] == "procedure" and d["line"] == 2 and d["column"] > 0
+    finally:
+        variable_storage.delete_variable("procedure", "test_um_bad_proc")
 
 
 def test_blockly_call_block(cell_modules, variable_storage, sandbox):
@@ -492,7 +506,7 @@ def test_lists_while_a_procedure_runs(cell_modules, variable_storage, sandbox):
         procedures = {p["name"] for p in json.loads(sandbox.getf_procedures())}
         assert "um_cell_utils.goto_slot" in procedures
         diagnostics = json.loads(sandbox.getf_user_module_diagnostics())
-        assert not any("not listed while a procedure runs" in d for d in diagnostics)
+        assert not any("not listed while a procedure runs" in d["message"] for d in diagnostics)
     finally:
         t.join(30)
         variable_storage.delete_variable("user_module", "um_while_running")
