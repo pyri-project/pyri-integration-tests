@@ -312,12 +312,16 @@ def test_mcp_run_procedure(mcp_server, variable_storage):
         assert res["printed"] == ["args x 2"]
         assert res["result_code"] == "DONE"
         assert res["error"] is None
+        ok_run = res["run_number"]
+        assert ok_run > 0
 
         res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_fails"}))
         assert res["status"] == "failed"
         assert "mcp run failed" in res["error"]
         assert "Traceback" in res["error"]
         assert res["printed"] == ["before the failure"]
+        # Its own run: the output of other runs is left out
+        assert res["run_number"] == ok_run + 1
 
         res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_forever", "timeout": 3}))
         assert res["status"] == "timeout", json.dumps(res)
@@ -330,6 +334,8 @@ def test_mcp_run_procedure(mcp_server, variable_storage):
         res = _result(await client.call_tool("run_procedure", {"name": "mcp_run_missing"}))
         assert res["status"] == "failed"
         assert res["error"]
+        # It never started: no run
+        assert res["run_number"] is None
 
         assert "Invalid procedure name" in _error(await client.call_tool("run_procedure", {"name": "a b"}))
 
