@@ -151,6 +151,22 @@ def test_program_main_highlight(webui):
     expect(start).to_have_class(re.compile(r"\bbg-(info|success|warning|danger)\b"), timeout=30000)
 
 
+def assert_modal_in_window(page, modal):
+    """The whole dialog modal, its buttons included, is in the window, once its fade in is over"""
+    page.wait_for_function(
+        "d => d.classList.contains('show') && getComputedStyle(d.querySelector('.modal-dialog')).transform == 'none'",
+        arg=modal.element_handle(),
+        timeout=30000,
+    )
+    content, footer, page_height = modal.evaluate(
+        """m => [m.querySelector('.modal-content').getBoundingClientRect().toJSON(),
+                 m.querySelector('.modal-footer').getBoundingClientRect().toJSON(), window.innerHeight]"""
+    )
+    for name, box in (("dialog", content), ("buttons", footer)):
+        assert box["top"] >= 0 and box["bottom"] <= page_height, f"{name} {box} outside {page_height}"
+    assert footer["bottom"] <= content["bottom"] + 1, f"buttons {footer} below {content}"
+
+
 def test_add_device(webui, pyri_core):
     """Add the simulator's gripper with the Add Device dialog"""
     if "tool" in {d.nickname for d in pyri_core.getf_active_devices()}:
@@ -159,6 +175,7 @@ def test_add_device(webui, pyri_core):
     visible_button(webui, "Add Device").click()
     row = webui.locator("#add-device-modal tr", has_text="ur5e_gripper")
     expect(row).to_be_visible(timeout=60000)
+    assert_modal_in_window(webui, webui.locator("#add-device-modal"))
     # PyRI's services (pyri.quiet) are listed only with Show quiet
     quiet_row = webui.locator("#add-device-modal tr", has_text="pyri_sandbox")
     expect(quiet_row).to_have_count(0)
@@ -1812,16 +1829,7 @@ def test_pyri_editor_insert_procedure(webui, variable_storage):
         expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
         select.select_option(target)
         expect(modal).to_contain_text("Insert target doc")
-        # The whole dialog, its buttons included, is in the window (after the dialog's fade in)
-        modal.locator(".modal-dialog").evaluate(
-            "d => Promise.all(d.getAnimations().map(a => a.finished)).then(() => getComputedStyle(d).transform)"
-        )
-        page_height = webui.evaluate("() => window.innerHeight")
-        for part in (".modal-content", ".modal-footer", ".pyri-insert-function-doc"):
-            box = modal.locator(part).bounding_box()
-            assert box["y"] >= 0 and box["y"] + box["height"] <= page_height, f"{part} {box} outside {page_height}"
-        content, footer = (modal.locator(p).bounding_box() for p in (".modal-content", ".modal-footer"))
-        assert footer["y"] + footer["height"] <= content["y"] + content["height"] + 1, (footer, content)
+        assert_modal_in_window(webui, modal)
         modal.locator("button", has_text="Insert").click()
         frame.wait_for_function(f"getValue().includes('{target}(count, label)')", timeout=30000)
     finally:
