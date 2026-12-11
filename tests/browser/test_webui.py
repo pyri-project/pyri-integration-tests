@@ -14,7 +14,14 @@ PANELS = ["Welcome", "Devices", "Procedures", "Globals", "Output", "Main", "Jogg
 
 
 def open_panel(page, name):
-    page.locator(".lm_tab", has_text=re.compile(f"^\\s*{re.escape(name)}\\s*$")).first.click()
+    """Click the panel's tab. When the open tabs don't fit the tab bar (tests leave editors open), Golden Layout moves
+    the rest into its tab dropdown: open the dropdown for it."""
+    pattern = re.compile(f"^\\s*{re.escape(name)}\\s*$")
+    page.locator(".lm_tab", has_text=pattern).first.wait_for(state="attached", timeout=60000)
+    tab = page.locator(".lm_tab:visible", has_text=pattern)
+    if tab.count() == 0:
+        page.locator(".lm_tabdropdown:visible").first.click()
+    tab.first.click()
 
 
 def visible_button(page, name):
@@ -2076,6 +2083,73 @@ def _wait_for_image(webui, variable_storage, name, size, timeout_ms=30000):
             pass
         webui.wait_for_timeout(200)
     assert False, f"{name} is not {size}"
+
+
+def test_dialogs_fit_small_window(webui, sim_devices, variable_storage):
+    """At a small (720 px) window, the full-window dialogs and their buttons fit in it: Device Info, and the Image
+    Template and Image ROI dialogs, whose cropper takes the space left. Those two still create their variables."""
+    arr = np.zeros((480, 640, 3), dtype=np.uint8)
+    names = ["web_fit_img", "web_fit_template", "web_fit_roi"]
+    util.add_global(
+        variable_storage, names[0], _COMPRESSED_IMAGE, util.compressed_image(variable_storage, arr), ["kind:image"]
+    )
+    webui.set_viewport_size({"width": 1400, "height": 720})
+    try:
+        open_panel(webui, "Devices")
+        webui.locator(".device_list_info:visible").first.click()
+        modal = webui.locator("#device-info-modal")
+        expect(modal).to_be_visible(timeout=30000)
+        expect(modal).to_contain_text("Root Object Type", timeout=30000)
+        assert_modal_in_window(webui, modal)
+        modal.locator(".modal-footer button", has_text="Close").click()
+        expect(modal).to_be_hidden(timeout=30000)
+
+        for type_label, modal_id, name in (
+            ("Image Template", "new_image_template", names[1]),
+            ("Image ROI", "new_image_roi", names[2]),
+        ):
+            open_panel(webui, "Globals")
+            visible_button(webui, "New Variable").click()
+            new_variable = webui.locator("#new_variable_modal")
+            expect(new_variable).to_be_visible(timeout=30000)
+            new_variable.locator("#new-variable-type-select").select_option(label=type_label)
+            new_variable.locator("#new-variable-name-input").fill(name)
+            new_variable.locator("button", has_text="Create").click()
+            expect(new_variable).to_be_hidden(timeout=30000)
+            modal = webui.locator(f"#{modal_id}")
+            expect(modal).to_be_visible(timeout=60000)
+            modal.locator("#image-select").select_option(names[0])
+            cropper = modal.locator(".cropper-container")
+            expect(cropper).to_be_visible(timeout=30000)
+            assert_modal_in_window(webui, modal)
+            body, crop, buttons = (
+                modal.locator(s).bounding_box()
+                for s in (".modal-body", ".cropper-container", ".pyri-image-crop-buttons")
+            )
+            assert crop["height"] > 100, crop
+            assert buttons["y"] + buttons["height"] <= body["y"] + body["height"] + 1, (buttons, body)
+            modal.locator(".modal-footer button", has_text="OK").click()
+            expect(modal).to_have_count(0, timeout=30000)
+            util.wait_for(
+                lambda: _global_exists(variable_storage, name),
+                timeout=30,
+                message=f"{name} was not created",
+            )
+    finally:
+        webui.set_viewport_size({"width": 1400, "height": 900})
+        for n in names:
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
+
+
+def _global_exists(variable_storage, name):
+    try:
+        variable_storage.getf_variable_info("globals", name)
+        return True
+    except Exception:
+        return False
 
 
 def test_image_editor(webui, variable_storage, pyri_logs, tmp_path):
