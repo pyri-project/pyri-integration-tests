@@ -981,3 +981,27 @@ def test_add_service_url(pyri_core, raw_service):
         util.wait_for(connected, timeout=60, message="the raw service added by URL is not connected")
     finally:
         pyri_core.remove_device("it_raw_url")
+
+
+def test_extended_info_ready_when_connected(sim_devices):
+    """Once the devices states service reports a just added device connected, its extended device info is there:
+    the WebUI fetches it then and keeps it (the jog panel's joint rows come from its RobotInfo)"""
+    robot = util.SIM_DEVICES["robot"]
+    detected = {str(d.device.name): d for d in sim_devices.getf_detected_devices()}[robot]
+    devices_states = util.connect(util.DEVICES_STATES_URL)
+    wire = devices_states.devices_states.Connect()
+    sim_devices.add_device(detected.device, "it_robot_fresh", [])
+    try:
+
+        def connected():
+            if not wire.InValueValid:
+                return False
+            s = wire.InValue.devices_states.get("it_robot_fresh")
+            return s is not None and s.connected
+
+        util.wait_for(connected, timeout=30, message="it_robot_fresh did not connect", interval=0.01)
+        infos = devices_states.getf_extended_device_info("it_robot_fresh")
+        assert "com.robotraconteur.robotics.robot.RobotInfo" in infos
+    finally:
+        wire.Close()
+        sim_devices.remove_device("it_robot_fresh")
