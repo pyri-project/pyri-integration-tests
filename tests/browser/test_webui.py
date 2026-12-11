@@ -1772,6 +1772,42 @@ def test_pyri_editor_globals_and_devices_buttons(webui, sim_devices, variable_st
         variable_storage.delete_variable("globals", "picker_test_global")
 
 
+def test_pyri_editor_insert_procedure(webui, variable_storage):
+    """The Insert Function dialog's Procedures toggle lists the stored procedures, except the one being edited, and
+    inserts a call of the picked one"""
+    target, name = "webui_insert_target", "webui_insert_caller"
+    util.add_procedure(
+        variable_storage, target, f'def {target}(count, label):\n    """Insert target doc"""\n    pass\n', "pyri"
+    )
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New PyRI").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
+        frame.evaluate("src => setValue(src)", "")
+
+        visible_button(webui, "Insert Function").click()
+        modal = webui.locator("#insert-function-modal:visible")
+        expect(modal.locator(".pyri-insert-function-mode-functions")).to_have_class(re.compile("active"))
+        modal.locator(".pyri-insert-function-mode-procedures").click()
+        select = modal.locator("select")
+        expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
+        expect(select.locator("option", has_text=f"{name}(")).to_have_count(0)
+        select.select_option(target)
+        expect(modal).to_contain_text("Insert target doc")
+        modal.locator("button", has_text="Insert").click()
+        frame.wait_for_function(f"getValue().includes('{target}(count, label)')", timeout=30000)
+    finally:
+        if webui.locator("#insert-function-modal:visible").count():
+            webui.keyboard.press("Escape")  # A failure may leave the dialog open, over the tabs
+        close_tab(webui, name)
+        for n in (target, name):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass
+
+
 def test_blockly_global_name_picker(webui, variable_storage, pyri_logs):
     """Clicking a Blockly global variable name field opens the name picker; the picked name is saved and compiled"""
     util.add_global(variable_storage, "picker_blockly_global", "string", "picked by the Blockly name picker")
