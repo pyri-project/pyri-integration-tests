@@ -4,13 +4,13 @@ version = "0.5.0"
 description = "PyRI Teach Pendant integration and end-to-end tests"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {file = "LICENSE.txt"}
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
 authors = [
     {name = "John Wason", email = "wason@wasontech.com"}
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: Apache Software License",
     "Topic :: Scientific/Engineering"
 ]
 dependencies = [
