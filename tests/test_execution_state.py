@@ -51,6 +51,9 @@ class _StateReader:
                     "procedure_name": s.procedure_name,
                     "frames": frames,
                     "error_message": s.error_message,
+                    "pause_reason": s.pause_reason,
+                    "pause_id": s.pause_id,
+                    "debug_supported": s.debug_supported,
                 }
             )
 

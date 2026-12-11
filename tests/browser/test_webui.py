@@ -1535,6 +1535,209 @@ def test_blockly_editor_execution_highlight(webui, variable_storage, sandbox):
         variable_storage.delete_variable("procedure", name)
 
 
+DEBUG_CLIENT = "browser-test"
+
+UM_WEB_DBG = """from pyri.user_module import sandbox_function
+
+
+@sandbox_function
+def um_web_dbg_add(a, b):
+    total = a + b
+    return total
+"""
+
+
+def _debug_pane(page):
+    return page.locator(".pyri-debug-pane:visible")
+
+
+def _debug_variable(page, path):
+    """The value shown for a variable in the visible Variables pane, or None"""
+    row = _debug_pane(page).locator(f'.pyri-debug-variable[data-path="{path}"]')
+    if row.count() == 0:
+        return None
+    return row.first.locator(".pyri-debug-variable-value").inner_text()
+
+
+def _wait_paused_at(page, text):
+    banner = page.locator(".pyri-debug-banner:visible")
+    expect(banner).to_be_visible(timeout=30000)
+    expect(banner.locator(".pyri-debug-location")).to_have_text(text, timeout=30000)
+    expect(banner).to_contain_text("robot motion is not held")
+    return banner
+
+
+def test_pyri_editor_step_banner_and_variables(webui, variable_storage, sandbox, pyri_logs):
+    """The PyRI editor's Step button runs the procedure paused, then steps line by line over a user module call;
+    the banner shows where it is paused, and the Variables pane the procedure's locals. Continue ends the run, and
+    a breakpoint set by a debugger (as the VS Code adapter does) shows "(by debugger)" """
+    name = "webui_step_pyri"
+    util.add_user_module(variable_storage, "um_web_dbg", UM_WEB_DBG)
+    debug = sandbox.get_debug()
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New PyRI").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
+        src = f"def {name}():\n    a = 10\n    b = um_web_dbg_add(a, 5)\n    items = [a, b]\n    print(b)\n"
+        frame.evaluate("src => setValue(src)", src)
+        step = webui.locator(".pyri-debug-step:visible")
+        expect(step).to_have_count(1)
+        # From idle: save first, then run paused before the first line
+        step.click()
+        answer_save_first(webui, True)
+        _wait_paused_at(webui, f"{name}:2")
+        expect(webui.locator(".pyri-debug-by-debugger:visible")).to_have_count(0)
+        h = util.wait_for(
+            lambda: (lambda h: h["kind"] == "paused" and h)(_execution_highlight(frame)), 20, "paused highlight"
+        )
+        assert h["line"] == 2
+        expect(_debug_pane(webui).locator(".pyri-debug-variables-message")).to_have_text("No variables")
+        step.click()
+        _wait_paused_at(webui, f"{name}:3")
+        util.wait_for(lambda: _debug_variable(webui, "locals/a") == "10", 20, "a in the Variables pane")
+        # The user module call is stepped over
+        step.click()
+        _wait_paused_at(webui, f"{name}:4")
+        util.wait_for(lambda: _debug_variable(webui, "locals/b") == "15", 20, "b in the Variables pane")
+        step.click()
+        _wait_paused_at(webui, f"{name}:5")
+        util.wait_for(lambda: _debug_variable(webui, "locals/items") == "[10, 15]", 20, "items")
+        # A list expands one level
+        _debug_pane(webui).locator('.pyri-debug-variable[data-path="locals/items"] span').first.click()
+        util.wait_for(lambda: _debug_variable(webui, "locals/items/#1") == "15", 20, "items expanded")
+        webui.screenshot(path=str(pyri_logs / "debug_pyri_paused.png"))
+        webui.locator(".pyri-debug-continue:visible").click()
+        expect(webui.locator(".pyri-debug-banner:visible")).to_have_count(0, timeout=30000)
+        util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 20, "highlight cleared after the run")
+
+        # A debugger's breakpoint pauses a run from the Run button
+        assert list(debug.setf_breakpoints(DEBUG_CLIENT, "procedure", name, [4], [])) == [4]
+        visible_button(webui, "Run").click()
+        _wait_paused_at(webui, f"{name}:4")
+        expect(webui.locator(".pyri-debug-by-debugger:visible")).to_have_count(1)
+        # Stop in the banner stops the run
+        webui.locator(".pyri-debug-stop:visible").click()
+        expect(webui.locator(".pyri-debug-banner:visible")).to_have_count(0, timeout=30000)
+        util.wait_for(lambda: _execution_highlight(frame)["kind"] == "stopped", 20, "stopped")
+        # With the breakpoints cleared (the debugger detached), the run goes through
+        debug.clear_breakpoints(DEBUG_CLIENT)
+        res = util.run_procedure(sandbox, name, timeout=30)
+        assert list(res.printed) == ["15"]
+    finally:
+        sandbox.stop_all()  # A failure may leave the run paused
+        try:
+            debug.clear_breakpoints(DEBUG_CLIENT)
+        except Exception:
+            pass
+        close_tab(webui, name)
+        variable_storage.delete_variable("procedure", name)
+        variable_storage.delete_variable("user_module", "um_web_dbg")
+
+
+def test_pyri_editor_step_pauses_running(webui, variable_storage, sandbox):
+    """Step while a procedure runs pauses it; Continue lets it finish"""
+    name = "webui_step_pause"
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New PyRI").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
+        src = f"def {name}():\n    n = 0\n    while n < 40:\n        n = n + 1\n        time_wait(0.1)\n"
+        util.add_procedure(variable_storage, name, src, "pyri")
+        frame.evaluate("src => setValue(src)", src)
+        t, result = _run_in_thread(sandbox, name)
+        util.wait_for(lambda: _execution_highlight(frame)["kind"] == "running", 20, "running")
+        webui.locator(".pyri-debug-step:visible").click()
+        banner = webui.locator(".pyri-debug-banner:visible")
+        expect(banner).to_be_visible(timeout=30000)
+        expect(banner.locator(".pyri-debug-location")).to_have_text(re.compile(f"^{name}:[345]$"))
+        util.wait_for(lambda: _debug_variable(webui, "locals/n") is not None, 20, "n in the Variables pane")
+        webui.locator(".pyri-debug-continue:visible").click()
+        t.join(30)
+        assert "error" not in result, result
+    finally:
+        sandbox.stop_all()  # A failure may leave the run paused
+        close_tab(webui, name)
+        variable_storage.delete_variable("procedure", name)
+
+
+def test_blockly_editor_step_uses_blockly_names(webui, variable_storage, sandbox):
+    """The Blockly editor's Step button steps block by block, and the Variables pane shows the workspace's variables
+    by their Blockly names ("my var" is my_var in Python, "print" is print2), without generator helpers"""
+    name = "webui_step_blockly"
+    p = {
+        "blocks": {
+            "languageVersion": 0,
+            "blocks": [
+                {
+                    "type": "procedures_defnoreturn",
+                    "id": "proc",
+                    "x": 20,
+                    "y": 20,
+                    "fields": {"NAME": name},
+                    "inputs": {
+                        "STACK": {
+                            "block": {
+                                "type": "variables_set",
+                                "id": "set1",
+                                "fields": {"VAR": {"id": "v1"}},
+                                "inputs": {"VALUE": {"block": {"type": "math_number", "fields": {"NUM": 5}}}},
+                                "next": {
+                                    "block": {
+                                        "type": "variables_set",
+                                        "id": "set2",
+                                        "fields": {"VAR": {"id": "v2"}},
+                                        "inputs": {"VALUE": {"block": {"type": "math_number", "fields": {"NUM": 7}}}},
+                                    }
+                                },
+                            }
+                        }
+                    },
+                }
+            ],
+        },
+        "variables": [{"name": "my var", "id": "v1"}, {"name": "print", "id": "v2"}],
+    }
+
+    def highlighted(block_id):
+        return frame.evaluate(
+            """id => { const b = blockly_workspace.getBlockById(id);
+                       return !!b && b.getSvgRoot().classList.contains("blocklyHighlighted"); }""",
+            block_id,
+        )
+
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New Blockly").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(
+            webui, "/pyri_blockly_workspace.html", "blocklyReady()", f"getBlocklyJsonText().includes('{name}')"
+        )
+        util.add_procedure(variable_storage, name, p, "blockly")
+        frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(p))
+        visible_button(webui, "Save").click()
+        step = webui.locator(".pyri-debug-step:visible")
+        step.click()
+        _wait_paused_at(webui, name)
+        # Paused on the procedure's block, before its first statement
+        util.wait_for(lambda: highlighted("proc"), 20, "the procedure block highlighted")
+        step.click()
+        util.wait_for(lambda: highlighted("set1"), 20, "set1 highlighted")
+        step.click()
+        util.wait_for(lambda: highlighted("set2"), 20, "set2 highlighted")
+        util.wait_for(lambda: _debug_variable(webui, "locals/my_var") == "5", 20, "my var in the Variables pane")
+        names = _debug_pane(webui).locator(".pyri-debug-variable-name").all_inner_texts()
+        assert "my var" in names
+        assert set(names) <= {"my var", "print"}, names
+        webui.locator(".pyri-debug-continue:visible").click()
+        expect(webui.locator(".pyri-debug-banner:visible")).to_have_count(0, timeout=30000)
+    finally:
+        sandbox.stop_all()  # A failure may leave the run paused
+        close_tab(webui, name)
+        variable_storage.delete_variable("procedure", name)
+
+
 def test_pyri_editor_globals_and_devices_buttons(webui, sim_devices, variable_storage):
     """The PyRI editor's Globals and Devices buttons insert code that names a picked global or device"""
     util.add_global(variable_storage, "picker_test_global", "double", 1.5)
