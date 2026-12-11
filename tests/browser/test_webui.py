@@ -1378,6 +1378,135 @@ def test_main_program_modified(webui, variable_storage):
         variable_storage.delete_variable("procedure", "modified_test_proc")
 
 
+def _run_in_thread(sandbox, name):
+    """Run a procedure in a thread: {"res": status} or {"error": exception} when the thread ends"""
+    import threading
+
+    result = {}
+
+    def run():
+        try:
+            result["res"] = util.run_procedure(sandbox, name, timeout=60)
+        except Exception as e:
+            result["error"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, result
+
+
+def _execution_highlight(frame):
+    return json.loads(frame.evaluate("() => getExecutionHighlight()"))
+
+
+def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
+    """The PyRI editor highlights the running line, and the line of an error"""
+    name = "webui_exec_highlight"
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New PyRI").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
+        src = f'def {name}():\n    print("start")\n    time_wait(4)\n    print("end")\n'
+        util.add_procedure(variable_storage, name, src, "pyri")
+        frame.evaluate("src => setValue(src)", src)
+        t, result = _run_in_thread(sandbox, name)
+        h = util.wait_for(
+            lambda: (lambda h: h["kind"] == "running" and h["line"] == 3 and h)(_execution_highlight(frame)),
+            timeout=20,
+            message="line 3 highlighted while running",
+        )
+        assert "pyri-exec-current" in h["classes"]["3"]
+        expect(frame.locator(".pyri-exec-current").first).to_be_attached()
+        t.join(30)
+        assert "error" not in result, result
+        util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 20, "highlight cleared after the run")
+
+        src = f'def {name}():\n    x = 1\n    raise ValueError("highlight boom")\n'
+        util.add_procedure(variable_storage, name, src, "pyri")
+        frame.evaluate("src => setValue(src)", src)
+        t, result = _run_in_thread(sandbox, name)
+        t.join(30)
+        assert "highlight boom" in str(result.get("error"))
+        h = util.wait_for(
+            lambda: (lambda h: h["kind"] == "error" and h)(_execution_highlight(frame)), 20, "error highlighted"
+        )
+        assert h["line"] == 3 and "pyri-exec-error" in h["classes"]["3"]
+        # An edit clears the error mark
+        frame.evaluate("() => editor.trigger('test', 'type', {text: ' '})")
+        util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 10, "error mark cleared by an edit")
+    finally:
+        close_tab(webui, name)
+        variable_storage.delete_variable("procedure", name)
+
+
+def test_blockly_editor_execution_highlight(webui, variable_storage, sandbox):
+    """The Blockly editor highlights the running block, and puts a warning on the block of an error"""
+    name = "webui_exec_highlight_blockly"
+
+    def procedure(block):
+        return {
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "procedures_defnoreturn",
+                        "id": "proc",
+                        "x": 20,
+                        "y": 20,
+                        "fields": {"NAME": name},
+                        "inputs": {"STACK": {"block": block}},
+                    }
+                ],
+            }
+        }
+
+    def block_state(block_id):
+        return frame.evaluate(
+            """id => { const b = blockly_workspace.getBlockById(id);
+                       return b ? { highlighted: b.getSvgRoot().classList.contains("blocklyHighlighted"),
+                                    warning: b.getIcon ? !!b.getIcon("warning") : !!b.warning } : null; }""",
+            block_id,
+        )
+
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New Blockly").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(
+            webui, "/pyri_blockly_workspace.html", "blocklyReady()", f"getBlocklyJsonText().includes('{name}')"
+        )
+        p = procedure({"type": "time_wait", "id": "wait", "fields": {"WAIT_TIME": 4}})
+        util.add_procedure(variable_storage, name, p, "blockly")
+        frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(p))
+        t, result = _run_in_thread(sandbox, name)
+        util.wait_for(lambda: (block_state("wait") or {}).get("highlighted"), 20, "wait block highlighted")
+        t.join(30)
+        assert "error" not in result, result
+        util.wait_for(lambda: not block_state("wait")["highlighted"], 20, "highlight cleared after the run")
+
+        # An error in a block: the block gets a warning
+        division = {
+            "type": "math_arithmetic",
+            "id": "div",
+            "fields": {"OP": "DIVIDE"},
+            "inputs": {
+                "A": {"shadow": {"type": "math_number", "fields": {"NUM": 1}}},
+                "B": {"shadow": {"type": "math_number", "fields": {"NUM": 0}}},
+            },
+        }
+        p = procedure({"type": "text_print", "id": "bad_print", "inputs": {"TEXT": {"block": division}}})
+        util.add_procedure(variable_storage, name, p, "blockly")
+        frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(p))
+        t, result = _run_in_thread(sandbox, name)
+        t.join(30)
+        assert "error" in result, result
+        util.wait_for(lambda: (block_state("bad_print") or {}).get("warning"), 20, "warning on the failing block")
+    finally:
+        close_tab(webui, name)
+        variable_storage.delete_variable("procedure", name)
+
+
 def test_pyri_editor_globals_and_devices_buttons(webui, sim_devices, variable_storage):
     """The PyRI editor's Globals and Devices buttons insert code that names a picked global or device"""
     util.add_global(variable_storage, "picker_test_global", "double", 1.5)
@@ -1762,132 +1891,3 @@ def test_no_console_tracebacks(webui):
     it catches)"""
     tracebacks = [m for m in webui.console_messages if "Traceback (most recent call last)" in m]
     assert tracebacks == [], f"{len(tracebacks)} tracebacks in the browser console: see browser_console_test_webui.txt"
-
-
-def _run_in_thread(sandbox, name):
-    """Run a procedure in a thread: {"res": status} or {"error": exception} when the thread ends"""
-    import threading
-
-    result = {}
-
-    def run():
-        try:
-            result["res"] = util.run_procedure(sandbox, name, timeout=60)
-        except Exception as e:
-            result["error"] = e
-
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    return t, result
-
-
-def _execution_highlight(frame):
-    return json.loads(frame.evaluate("() => getExecutionHighlight()"))
-
-
-def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
-    """The PyRI editor highlights the running line, and the line of an error"""
-    name = "webui_exec_highlight"
-    try:
-        open_panel(webui, "Procedures")
-        visible_button(webui, "New PyRI").click()
-        answer_prompt(webui, name)
-        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
-        src = f'def {name}():\n    print("start")\n    time_wait(4)\n    print("end")\n'
-        util.add_procedure(variable_storage, name, src, "pyri")
-        frame.evaluate("src => setValue(src)", src)
-        t, result = _run_in_thread(sandbox, name)
-        h = util.wait_for(
-            lambda: (lambda h: h["kind"] == "running" and h["line"] == 3 and h)(_execution_highlight(frame)),
-            timeout=20,
-            message="line 3 highlighted while running",
-        )
-        assert "pyri-exec-current" in h["classes"]["3"]
-        expect(frame.locator(".pyri-exec-current").first).to_be_attached()
-        t.join(30)
-        assert "error" not in result, result
-        util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 20, "highlight cleared after the run")
-
-        src = f'def {name}():\n    x = 1\n    raise ValueError("highlight boom")\n'
-        util.add_procedure(variable_storage, name, src, "pyri")
-        frame.evaluate("src => setValue(src)", src)
-        t, result = _run_in_thread(sandbox, name)
-        t.join(30)
-        assert "highlight boom" in str(result.get("error"))
-        h = util.wait_for(
-            lambda: (lambda h: h["kind"] == "error" and h)(_execution_highlight(frame)), 20, "error highlighted"
-        )
-        assert h["line"] == 3 and "pyri-exec-error" in h["classes"]["3"]
-        # An edit clears the error mark
-        frame.evaluate("() => editor.trigger('test', 'type', {text: ' '})")
-        util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 10, "error mark cleared by an edit")
-    finally:
-        close_tab(webui, name)
-        variable_storage.delete_variable("procedure", name)
-
-
-def test_blockly_editor_execution_highlight(webui, variable_storage, sandbox):
-    """The Blockly editor highlights the running block, and puts a warning on the block of an error"""
-    name = "webui_exec_highlight_blockly"
-
-    def procedure(block):
-        return {
-            "blocks": {
-                "languageVersion": 0,
-                "blocks": [
-                    {
-                        "type": "procedures_defnoreturn",
-                        "id": "proc",
-                        "x": 20,
-                        "y": 20,
-                        "fields": {"NAME": name},
-                        "inputs": {"STACK": {"block": block}},
-                    }
-                ],
-            }
-        }
-
-    def block_state(block_id):
-        return frame.evaluate(
-            """id => { const b = blockly_workspace.getBlockById(id);
-                       return b ? { highlighted: b.getSvgRoot().classList.contains("blocklyHighlighted"),
-                                    warning: b.getIcon ? !!b.getIcon("warning") : !!b.warning } : null; }""",
-            block_id,
-        )
-
-    try:
-        open_panel(webui, "Procedures")
-        visible_button(webui, "New Blockly").click()
-        answer_prompt(webui, name)
-        frame = editor_frame_with(
-            webui, "/pyri_blockly_workspace.html", "blocklyReady()", f"getBlocklyJsonText().includes('{name}')"
-        )
-        p = procedure({"type": "time_wait", "id": "wait", "fields": {"WAIT_TIME": 4}})
-        util.add_procedure(variable_storage, name, p, "blockly")
-        frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(p))
-        t, result = _run_in_thread(sandbox, name)
-        util.wait_for(lambda: (block_state("wait") or {}).get("highlighted"), 20, "wait block highlighted")
-        t.join(30)
-        assert "error" not in result, result
-        util.wait_for(lambda: not block_state("wait")["highlighted"], 20, "highlight cleared after the run")
-
-        # An error in a block: the block gets a warning
-        division = {
-            "type": "math_arithmetic",
-            "id": "div",
-            "fields": {"OP": "DIVIDE"},
-            "inputs": {
-                "A": {"shadow": {"type": "math_number", "fields": {"NUM": 1}}},
-                "B": {"shadow": {"type": "math_number", "fields": {"NUM": 0}}},
-            },
-        }
-        p = procedure({"type": "text_print", "id": "bad_print", "inputs": {"TEXT": {"block": division}}})
-        util.add_procedure(variable_storage, name, p, "blockly")
-        frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(p))
-        t, result = _run_in_thread(sandbox, name)
-        t.join(30)
-        assert "error" in result, result
-        util.wait_for(lambda: (block_state("bad_print") or {}).get("warning"), 20, "warning on the failing block")
-    finally:
-        close_tab(webui, name)
-        variable_storage.delete_variable("procedure", name)
