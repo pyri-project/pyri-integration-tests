@@ -1774,7 +1774,7 @@ def test_pyri_editor_globals_and_devices_buttons(webui, sim_devices, variable_st
 
 def test_pyri_editor_insert_procedure(webui, variable_storage):
     """The Insert Function dialog's Procedures toggle lists the stored procedures, except the one being edited, and
-    inserts a call of the picked one"""
+    inserts a call of the picked one. The A-Z toggle lists functions and procedures alphabetically."""
     target, name = "webui_insert_target", "webui_insert_caller"
     util.add_procedure(
         variable_storage, target, f'def {target}(count, label):\n    """Insert target doc"""\n    pass\n', "pyri"
@@ -1793,6 +1793,23 @@ def test_pyri_editor_insert_procedure(webui, variable_storage):
         select = modal.locator("select")
         expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
         expect(select.locator("option", has_text=f"{name}(")).to_have_count(0)
+
+        def option_values():
+            return select.locator("option").evaluate_all("os => os.map(o => o.value)")
+
+        sorted_button = modal.locator(".pyri-insert-function-sorted")
+        sorted_button.click()
+        expect(sorted_button).to_have_class(re.compile("active"))
+        values = option_values()
+        assert values == sorted(values, key=lambda n: (n.lower(), n))
+        modal.locator(".pyri-insert-function-mode-functions").click()
+        expect(select.locator("option", has_text=f"{target}(")).to_have_count(0, timeout=30000)
+        values = option_values()
+        assert len(values) > 1 and values == sorted(values, key=lambda n: (n.lower(), n))
+        sorted_button.click()
+        expect(sorted_button).not_to_have_class(re.compile("active"))
+        modal.locator(".pyri-insert-function-mode-procedures").click()
+        expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
         select.select_option(target)
         expect(modal).to_contain_text("Insert target doc")
         modal.locator("button", has_text="Insert").click()
