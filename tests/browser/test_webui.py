@@ -151,6 +151,22 @@ def test_program_main_highlight(webui):
     expect(start).to_have_class(re.compile(r"\bbg-(info|success|warning|danger)\b"), timeout=30000)
 
 
+def assert_modal_in_window(page, modal):
+    """The whole dialog modal, its buttons included, is in the window, once its fade in is over"""
+    page.wait_for_function(
+        "d => d.classList.contains('show') && getComputedStyle(d.querySelector('.modal-dialog')).transform == 'none'",
+        arg=modal.element_handle(),
+        timeout=30000,
+    )
+    content, footer, page_height = modal.evaluate(
+        """m => [m.querySelector('.modal-content').getBoundingClientRect().toJSON(),
+                 m.querySelector('.modal-footer').getBoundingClientRect().toJSON(), window.innerHeight]"""
+    )
+    for name, box in (("dialog", content), ("buttons", footer)):
+        assert box["top"] >= 0 and box["bottom"] <= page_height, f"{name} {box} outside {page_height}"
+    assert footer["bottom"] <= content["bottom"] + 1, f"buttons {footer} below {content}"
+
+
 def test_add_device(webui, pyri_core):
     """Add the simulator's gripper with the Add Device dialog"""
     if "tool" in {d.nickname for d in pyri_core.getf_active_devices()}:
@@ -159,6 +175,7 @@ def test_add_device(webui, pyri_core):
     visible_button(webui, "Add Device").click()
     row = webui.locator("#add-device-modal tr", has_text="ur5e_gripper")
     expect(row).to_be_visible(timeout=60000)
+    assert_modal_in_window(webui, webui.locator("#add-device-modal"))
     # PyRI's services (pyri.quiet) are listed only with Show quiet
     quiet_row = webui.locator("#add-device-modal tr", has_text="pyri_sandbox")
     expect(quiet_row).to_have_count(0)
@@ -1770,6 +1787,60 @@ def test_pyri_editor_globals_and_devices_buttons(webui, sim_devices, variable_st
         frame.wait_for_function("getValue().includes('\"robot\"')", timeout=30000)
     finally:
         variable_storage.delete_variable("globals", "picker_test_global")
+
+
+def test_pyri_editor_insert_procedure(webui, variable_storage):
+    """The Insert Function dialog's Procedures toggle lists the stored procedures, except the one being edited, and
+    inserts a call of the picked one. The A-Z toggle lists functions and procedures alphabetically."""
+    target, name = "webui_insert_target", "webui_insert_caller"
+    util.add_procedure(
+        variable_storage, target, f'def {target}(count, label):\n    """Insert target doc"""\n    pass\n', "pyri"
+    )
+    try:
+        open_panel(webui, "Procedures")
+        visible_button(webui, "New PyRI").click()
+        answer_prompt(webui, name)
+        frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
+        frame.evaluate("src => setValue(src)", "")
+
+        visible_button(webui, "Insert Function").click()
+        modal = webui.locator("#insert-function-modal:visible")
+        expect(modal.locator(".pyri-insert-function-mode-functions")).to_have_class(re.compile("active"))
+        modal.locator(".pyri-insert-function-mode-procedures").click()
+        select = modal.locator("select")
+        expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
+        expect(select.locator("option", has_text=f"{name}(")).to_have_count(0)
+
+        def option_values():
+            return select.locator("option").evaluate_all("os => os.map(o => o.value)")
+
+        sorted_button = modal.locator(".pyri-insert-function-sorted")
+        sorted_button.click()
+        expect(sorted_button).to_have_class(re.compile("active"))
+        values = option_values()
+        assert values == sorted(values, key=lambda n: (n.lower(), n))
+        modal.locator(".pyri-insert-function-mode-functions").click()
+        expect(select.locator("option", has_text=f"{target}(")).to_have_count(0, timeout=30000)
+        values = option_values()
+        assert len(values) > 1 and values == sorted(values, key=lambda n: (n.lower(), n))
+        sorted_button.click()
+        expect(sorted_button).not_to_have_class(re.compile("active"))
+        modal.locator(".pyri-insert-function-mode-procedures").click()
+        expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1, timeout=30000)
+        select.select_option(target)
+        expect(modal).to_contain_text("Insert target doc")
+        assert_modal_in_window(webui, modal)
+        modal.locator("button", has_text="Insert").click()
+        frame.wait_for_function(f"getValue().includes('{target}(count, label)')", timeout=30000)
+    finally:
+        if webui.locator("#insert-function-modal:visible").count():
+            webui.keyboard.press("Escape")  # A failure may leave the dialog open, over the tabs
+        close_tab(webui, name)
+        for n in (target, name):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass
 
 
 def test_blockly_global_name_picker(webui, variable_storage, pyri_logs):
