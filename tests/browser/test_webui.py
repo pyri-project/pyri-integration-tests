@@ -1399,7 +1399,33 @@ def _execution_highlight(frame):
     return json.loads(frame.evaluate("() => getExecutionHighlight()"))
 
 
-def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
+def _highlight_in_themes(frame, class_name, pyri_logs, label):
+    """The highlighted line's background in Monaco's light, dark and high contrast themes: it follows each theme, and
+    is visible in all of them. Screenshots go to the logs."""
+    backgrounds = {}
+    try:
+        for theme in ["vs", "vs-dark", "hc-black"]:
+            frame.evaluate("theme => monaco.editor.setTheme(theme)", theme)
+            frame.wait_for_timeout(100)
+            backgrounds[theme] = frame.evaluate(
+                "cls => getComputedStyle(document.querySelector('.' + cls)).backgroundColor", class_name
+            )
+            frame.locator("body").screenshot(path=str(pyri_logs / f"exec_highlight_{label}_{theme}.png"))
+    finally:
+        frame.evaluate("() => monaco.editor.setTheme('vs-dark')")
+    for theme, bg in backgrounds.items():
+        assert bg not in ("", "transparent", "rgba(0, 0, 0, 0)"), f"{class_name} has no background in {theme}"
+    assert backgrounds["vs"] != backgrounds["vs-dark"], backgrounds
+    if class_name == "pyri-exec-current":
+        # Yellow in every theme (red is for errors)
+        for theme, bg in backgrounds.items():
+            # rgb(r, g, b) or color(srgb r g b / a): compare the channels, whatever their scale
+            r, g, b = [float(x) for x in re.findall(r"[\d.]+", bg.replace("srgb", ""))[:3]]
+            assert r > b and g > b, f"{class_name} is not yellow in {theme}: {bg}"
+    return backgrounds
+
+
+def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox, pyri_logs):
     """The PyRI editor highlights the running line, and the line of an error"""
     name = "webui_exec_highlight"
     try:
@@ -1407,7 +1433,7 @@ def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
         visible_button(webui, "New PyRI").click()
         answer_prompt(webui, name)
         frame = editor_frame_with(webui, "/pyri_editor.html", "editorReady()", f"getValue().includes('def {name}')")
-        src = f'def {name}():\n    print("start")\n    time_wait(4)\n    print("end")\n'
+        src = f'def {name}():\n    print("start")\n    time_wait(6)\n    print("end")\n'
         util.add_procedure(variable_storage, name, src, "pyri")
         frame.evaluate("src => setValue(src)", src)
         t, result = _run_in_thread(sandbox, name)
@@ -1418,6 +1444,7 @@ def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
         )
         assert "pyri-exec-current" in h["classes"]["3"]
         expect(frame.locator(".pyri-exec-current").first).to_be_attached()
+        _highlight_in_themes(frame, "pyri-exec-current", pyri_logs, "current")
         t.join(30)
         assert "error" not in result, result
         util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 20, "highlight cleared after the run")
@@ -1432,6 +1459,7 @@ def test_pyri_editor_execution_highlight(webui, variable_storage, sandbox):
             lambda: (lambda h: h["kind"] == "error" and h)(_execution_highlight(frame)), 20, "error highlighted"
         )
         assert h["line"] == 3 and "pyri-exec-error" in h["classes"]["3"]
+        _highlight_in_themes(frame, "pyri-exec-error", pyri_logs, "error")
         # An edit clears the error mark
         frame.evaluate("() => editor.trigger('test', 'type', {text: ' '})")
         util.wait_for(lambda: _execution_highlight(frame)["kind"] is None, 10, "error mark cleared by an edit")
