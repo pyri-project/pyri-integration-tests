@@ -959,3 +959,66 @@ def test_mcp_debug(mcp_server, variable_storage):
                 variable_storage.delete_variable("procedure", n)
             except Exception:
                 pass
+
+
+def test_mcp_find_and_add_devices(mcp_server, sim_devices, raw_service):
+    """find_devices, check_service_url, add_device (by identifier, by detected service, by URL) and remove_device,
+    against the device manager"""
+    robot = util.SIM_DEVICES["robot"]
+
+    async def call(client, name, args=None):
+        return _result(await client.call_tool(name, args or {}))
+
+    async def check(client):
+        found = (await call(client, "find_devices"))["found"]
+        [r] = [d for d in found if d["device"].split("|")[0] == robot]
+        assert r["is_device"] and "robot" in r["added_as"], r
+        assert "quiet_hidden" in await call(client, "find_devices")
+        assert not [d for d in found if d["device"].startswith("pyri_")]
+
+        # A second robot nickname for the same simulator robot, then gone again
+        a = await call(client, "add_device", {"nickname": "mcp_robot2", "device": r["device"]})
+        assert a["added"], a
+        assert "already a device named mcp_robot2" in _error(
+            await client.call_tool("add_device", {"nickname": "mcp_robot2", "device": r["device"]})
+        )
+        found = (await call(client, "find_devices", {"query": robot}))["found"]
+        assert "mcp_robot2" in found[0]["added_as"]
+        assert (await call(client, "remove_device", {"nickname": "mcp_robot2"}))["removed"]
+
+        # The raw service: found only with services, added by node and service name
+        async def raw():
+            services = (await call(client, "find_devices", {"services": True}))["found"]
+            return [s for s in services if s["service_name"] == util.RAW_SERVICE_NAME]
+
+        with anyio.fail_after(60):
+            while not (raws := await raw()):
+                await anyio.sleep(1)
+        assert not raws[0]["is_device"] and raws[0]["device"] == ""
+        await call(
+            client,
+            "add_device",
+            {"nickname": "mcp_raw", "node": raws[0]["node"], "service_name": util.RAW_SERVICE_NAME},
+        )
+        assert "mcp_raw" in [d["nickname"] for d in await call(client, "list_devices")]
+        await call(client, "remove_device", {"nickname": "mcp_raw"})
+
+        c = await call(client, "check_service_url", {"url": util.RAW_SERVICE_URL})
+        assert c["is_device"] is False and c["info"]["root_object_type"] == util.RAW_SERVICE_TYPE, c
+        a = await call(client, "add_device", {"nickname": "mcp_raw_url", "url": util.RAW_SERVICE_URL})
+        assert a["added"]
+        await call(client, "remove_device", {"nickname": "mcp_raw_url"})
+        assert _error(await client.call_tool("check_service_url", {"url": "rr+tcp://localhost:1?service=x"}))
+
+        assert "PyRI's own services" in _error(
+            await client.call_tool("remove_device", {"nickname": "variable_storage"})
+        )
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in ("mcp_robot2", "mcp_raw", "mcp_raw_url"):
+            try:
+                sim_devices.remove_device(n)
+            except Exception:
+                pass
