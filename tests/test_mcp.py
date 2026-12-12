@@ -585,3 +585,146 @@ def test_mcp_read_only(pyri_core, pyri_env, tmp_path):
             assert expected <= tools and not (absent & tools), tools
 
         _run(params, check)
+
+
+def test_mcp_globals_values_bundles_tags(mcp_server, variable_storage):
+    """get_global, set_global (also for a configuration), bundles and quiet members, and tags"""
+    util.add_global(variable_storage, "mcp_g_pose", "double[]", np.array([0.1, 0.2]), tags=["kind:joint_pose"])
+    util.add_global(variable_storage, "mcp_g_name", "string", "before")
+    util.add_global(variable_storage, "mcp_g_cap", "string", "image", tags=["bundle:mcp_g_bundle=1"])
+    util.add_global(
+        variable_storage, "mcp_g_cap_state", "string", "state", tags=["bundle:mcp_g_bundle=2", "display:quiet"]
+    )
+    variable_storage.add_configuration("mcp_it", "integration test")
+
+    async def check(client):
+        g = _result(await client.call_tool("get_global", {"name": "mcp_g_pose"}))
+        assert g["value"] == [0.1, 0.2] and g["datatype"] == "double[]"
+        s = _result(
+            await client.call_tool(
+                "set_global", {"name": "mcp_g_pose", "value": [1, 2.5], "expected_updated_on": g["updated_on"]}
+            )
+        )
+        assert s["set"] and s["updated_on"] != g["updated_on"]
+        assert list(variable_storage.getf_variable_value("globals", "mcp_g_pose").data) == [1.0, 2.5]
+        assert "changed since" in _error(
+            await client.call_tool(
+                "set_global", {"name": "mcp_g_pose", "value": [3, 4], "expected_updated_on": g["updated_on"]}
+            )
+        )
+        _result(await client.call_tool("set_global", {"name": "mcp_g_name", "value": "after"}))
+        assert variable_storage.getf_variable_value("globals", "mcp_g_name").data == "after"
+        assert "Not a valid double[]" in _error(
+            await client.call_tool("set_global", {"name": "mcp_g_pose", "value": "a b"})
+        )
+
+        # Per configuration
+        await anyio.to_thread.run_sync(
+            lambda: variable_storage.setf_variable_per_configuration("globals", "mcp_g_name", True)
+        )
+        assert "VariableConfigurationValueNotFound" in _error(
+            await client.call_tool("get_global", {"name": "mcp_g_name", "configuration": "mcp_it"})
+        )
+        _result(await client.call_tool("set_global", {"name": "mcp_g_name", "value": "it", "configuration": "mcp_it"}))
+        g = _result(await client.call_tool("get_global", {"name": "mcp_g_name", "configuration": "mcp_it"}))
+        assert g["value"] == "it" and sorted(g["configurations_with_value"]) == ["default", "mcp_it"]
+        assert _result(await client.call_tool("get_global", {"name": "mcp_g_name"}))["value"] == "after"
+        configs = _result(await client.call_tool("list_configurations", {}))
+        assert {c["name"]: c["is_current"] for c in configs}["default"] is True
+
+        # Bundles: the quiet state is only in the bundle, unless show_quiet
+        gs = {g["name"]: g for g in _result(await client.call_tool("list_globals", {}))}
+        assert gs["mcp_g_bundle"]["kind"] == "bundle"
+        assert [(m["name"], m["key"]) for m in gs["mcp_g_bundle"]["members"]] == [
+            ("mcp_g_cap", "1"),
+            ("mcp_g_cap_state", "2"),
+        ]
+        assert "mcp_g_cap_state" not in gs and "mcp_g_cap" in gs
+        gs = {g["name"]: g for g in _result(await client.call_tool("list_globals", {"show_quiet": True}))}
+        assert gs["mcp_g_cap_state"]["quiet"] is True
+        assert {"name": "mcp_g_bundle", "count": 2} in _result(await client.call_tool("list_bundles", {}))
+        b = _result(await client.call_tool("get_bundle", {"name": "mcp_g_bundle"}))
+        assert [m["name"] for m in b["members"]] == ["mcp_g_cap", "mcp_g_cap_state"]
+
+        # Tags
+        cats = {c["category"]: c for c in _result(await client.call_tool("list_tags", {}))["categories"]}
+        assert cats["bundle"]["open_names"] is True
+        assert "joint_pose" in [
+            d["name"] for d in _result(await client.call_tool("list_tags", {"category": "kind"}))["definitions"]
+        ]
+        err = _error(await client.call_tool("update_tags", {"name": "mcp_g_pose", "add": ["kind:mcp_test_kind"]}))
+        assert "VariableTagNotDefined" in err and "define_tag" in err
+        _result(await client.call_tool("define_tag", {"category": "kind", "name": "mcp_test_kind", "doc": "test"}))
+        t = _result(
+            await client.call_tool(
+                "update_tags", {"name": "mcp_g_pose", "add": ["kind:mcp_test_kind"], "remove": ["kind:joint_pose"]}
+            )
+        )
+        assert t["tags"] == ["kind:mcp_test_kind"]
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in ("mcp_g_pose", "mcp_g_name", "mcp_g_cap", "mcp_g_cap_state"):
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
+        variable_storage.delete_configuration("mcp_it")
+        try:
+            variable_storage.delete_tag_definition("kind", "mcp_test_kind")
+        except Exception:
+            pass
+
+
+def test_mcp_devices_and_configuration(mcp_server, sim_devices, variable_storage, program_master):
+    """list_devices, get_device_info, set_current_configuration (refused while the program runs)"""
+    variable_storage.add_configuration("mcp_cfg", "integration test")
+
+    async def check(client):
+        devices = {d["nickname"]: d for d in _result(await client.call_tool("list_devices", {}))}
+        assert devices["robot"]["device"] == util.SIM_DEVICES["robot"]
+        assert devices["robot"]["status"] == "ready"
+        assert "variable_storage" not in devices
+        devices = {d["nickname"]: d for d in _result(await client.call_tool("list_devices", {"show_quiet": True}))}
+        assert devices["variable_storage"]["quiet"] is True
+        info = _result(await client.call_tool("get_device_info", {"nickname": "robot"}))
+        assert info["device_info"]["device"]["name"] == util.SIM_DEVICES["robot"]
+        assert "standard_device_info" in info
+
+        c = _result(await client.call_tool("set_current_configuration", {"name": "mcp_cfg"}))
+        assert c["current_configuration"] == "mcp_cfg"
+        assert variable_storage.getf_current_configuration() == "mcp_cfg"
+        _result(await client.call_tool("set_current_configuration", {"name": "default"}))
+        assert variable_storage.getf_current_configuration() == "default"
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        variable_storage.setf_current_configuration("default")
+        variable_storage.delete_configuration("mcp_cfg")
+
+
+def test_mcp_copy_delete_procedure(mcp_server, variable_storage):
+    util.add_procedure(variable_storage, "mcp_copy_src", "def mcp_copy_src():\n    print('src')\n", "pyri")
+
+    async def check(client):
+        r = _result(await client.call_tool("copy_procedure", {"name": "mcp_copy_src", "new_name": "mcp_copy_dst"}))
+        assert r["kind"] == "pyri"
+        assert variable_storage.getf_variable_value("procedure", "mcp_copy_dst").data == (
+            "def mcp_copy_dst():\n    print('src')\n"
+        )
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_copy_dst"}))
+        assert res["printed"] == ["src"], res
+        for n in ("mcp_copy_src", "mcp_copy_dst"):
+            assert _result(await client.call_tool("delete_procedure", {"name": n}))["deleted"]
+        assert "mcp_copy_dst" not in variable_storage.getf_variable_names("procedure")
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in ("mcp_copy_src", "mcp_copy_dst"):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass
