@@ -618,6 +618,44 @@ def test_robot_movej_background_fault_not_waited(sim_devices, variable_storage, 
     assert np.max(np.abs(_sim_joint_position(mini_sim) - [-60.0, -90.0, 90.0, -90.0, -90.0, -60.0])) > 5
 
 
+def test_stop_during_blocking_motion(sim_devices, variable_storage, sandbox, mini_sim):
+    """stop_all during robot_movej with wait True stops the robot and ends the run stopped"""
+    target = [70.0, -50.0, 50.0, -70.0, -70.0, 70.0]
+    util.add_procedure(
+        variable_storage,
+        "test_movej_stop",
+        "\n".join(
+            [
+                "def test_movej_stop():",
+                f"    robot_movej(geometry_degrees_to_radians({target!r}), 5, True)",
+                "    print('arrived')",
+            ]
+        ),
+        "pyri",
+    )
+    t, result = _run_procedure_in_thread(sandbox, "test_movej_stop")
+    start = _sim_joint_position(mini_sim)
+    util.wait_for(
+        lambda: np.max(np.abs(_sim_joint_position(mini_sim) - start)) > 1.0, 30, "robot moving", interval=0.05
+    )
+    t0 = time.monotonic()
+    sandbox.stop_all()
+    # stop_all doesn't wait for the motion to end
+    assert time.monotonic() - t0 < 1
+    t.join(15)
+    assert not t.is_alive()
+    # The motion service's Abort waits for its Next, which the robot answers within 5 s
+    assert time.monotonic() - t0 < 8
+    assert "error" in result, result
+    state, message = _run_state(sandbox)
+    assert state == "stopped", message
+    # The robot stopped short of the target, and stays there
+    stopped_at = _sim_joint_position(mini_sim)
+    assert np.max(np.abs(stopped_at - target)) > 5
+    time.sleep(1)
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), stopped_at, atol=0.5)
+
+
 def test_jog_cartesian(sim_devices, variable_storage, sandbox, mini_sim):
     """Cartesian jogging through the robotics jog service moves the robot, and stop_joints stops it"""
     from pyri.device_manager_client import DeviceManagerClient
