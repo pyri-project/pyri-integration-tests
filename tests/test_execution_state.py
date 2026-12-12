@@ -185,3 +185,26 @@ def test_stop_keeps_frames(variable_storage, sandbox, reader):
     s = reader.wait(lambda s: s["run_state"] == "stopped", message="stopped")
     assert s["frames"][-1][1] == "test_exec_stop"
     assert s["frames"][-1][3] in (3, 4)
+
+
+def test_stop_during_time_wait(variable_storage, sandbox, reader):
+    """Stop wakes time_wait at once, and the run ends stopped"""
+    util.add_procedure(
+        variable_storage,
+        "test_exec_stop_wait",
+        "def test_exec_stop_wait():\n    time_wait(30)\n    print('after')\n",
+        "pyri",
+    )
+    t, result = _run_in_thread(sandbox, "test_exec_stop_wait")
+    reader.wait(
+        lambda s: s["run_state"] == "running" and s["procedure_name"] == "test_exec_stop_wait", message="running"
+    )
+    time.sleep(0.5)
+    t0 = time.monotonic()
+    sandbox.stop_all()
+    t.join(15)
+    assert not t.is_alive()
+    assert time.monotonic() - t0 < 2.5
+    s = reader.wait(lambda s: s["run_state"] == "stopped", message="stopped")
+    assert s["procedure_name"] == "test_exec_stop_wait"
+    assert s["frames"][-1][1:4] == ("test_exec_stop_wait", "test_exec_stop_wait", 2)
