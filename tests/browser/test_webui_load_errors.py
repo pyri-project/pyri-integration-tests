@@ -86,10 +86,14 @@ def test_no_device_manager(page, webui_url):
     _change_config(
         page, lambda config: config.update(device_manager_url="rr+tcp://localhost:59999?service=device_manager")
     )
+    console = []
+    page.on("console", lambda m: console.append(m.text))
     page.goto(webui_url)
     expect_load_error(
         page, "Starting the WebUI failed", "Could not connect to the devices states service", timeout=120000
     )
+    # The panels wait quietly for devices the device manager hasn't reported: no "Subscription not found" tracebacks
+    assert not [m for m in console if "Subscription not found" in m]
 
 
 def test_copy_details(page, webui_url):
