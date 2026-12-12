@@ -933,6 +933,14 @@ def test_program_master(variable_storage, sandbox, program_master):
     time.sleep(1)
     assert variable_storage.getf_variable_value("globals", "program_trace").data == "ab"
 
+    # The state names the step pointer's step
+    program_master.setf_step_pointer_by_name("step_b")
+    util.wait_for(
+        lambda: program_master.program_state.PeekInValue()[0].current_step_name == "step_b",
+        timeout=10,
+        message="the state doesn't name the current step",
+    )
+
 
 def test_camera_capture(sim_devices, camera_viewer_service):
     """The camera viewer service captures a rendered image from the simulator camera"""
