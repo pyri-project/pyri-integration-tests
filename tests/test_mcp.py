@@ -728,3 +728,69 @@ def test_mcp_copy_delete_procedure(mcp_server, variable_storage):
                 variable_storage.delete_variable("procedure", n)
             except Exception:
                 pass
+
+
+def test_mcp_blockly_procedure(mcp_server, variable_storage):
+    """A Blockly procedure through the MCP server: a new one written as a tree, run, its Python, a problem reported
+    at its tree path, a change made in PyRI meanwhile, and the block catalog"""
+
+    async def check(client):
+        r = _result(await client.call_tool("read_procedure", {"name": "mcp_bly", "kind": "blockly"}))
+        assert r["new"] and r["kind"] == "blockly"
+        path = r["path"]
+        with open(path) as f:
+            text = f.read()
+        body = (
+            "body:\n"
+            "  - text_print: {TEXT: {text: {TEXT: hello blockly}}}\n"
+            "  - proc_result_set: {VALUE: {text: {TEXT: BLY_DONE}}}\n"
+        )
+        with open(path, "w") as f:
+            f.write(text.replace("body: []\n", body))
+        w = _result(await client.call_tool("write_procedure", {"name": "mcp_bly"}))
+        assert w["result"] == "created", json.dumps(w)
+        assert "procedure:blockly" in variable_storage.getf_variable_info("procedure", "mcp_bly").tags
+
+        res = _result(await client.call_tool("run_procedure", {"name": "mcp_bly"}))
+        assert res["status"] == "success", json.dumps(res)
+        assert res["printed"] == ["hello blockly"]
+        assert res["result_code"] == "BLY_DONE"
+
+        py = _result(await client.call_tool("blockly_python", {"name": "mcp_bly"}))
+        assert "def mcp_bly(" in py["python"] and py["problems"] == []
+
+        # An unknown block: refused, named by its place in the tree
+        with open(path) as f:
+            good = f.read()
+        with open(path, "w") as f:
+            f.write(good + "  - no_such_block: {}\n")
+        err = _error(await client.call_tool("write_procedure", {"name": "mcp_bly"}))
+        assert "body[2].no_such_block" in err, err
+        with open(path, "w") as f:
+            f.write(good)
+
+        # Changed in PyRI (as the WebUI would): the checkout's write is refused until it's read again
+        doc = json.loads(variable_storage.getf_variable_value("procedure", "mcp_bly").data)
+        await anyio.to_thread.run_sync(
+            lambda: variable_storage.setf_variable_value("procedure", "mcp_bly", RR.VarValue(json.dumps(doc), "string"))
+        )
+        with open(path, "w") as f:
+            f.write(good.replace("hello blockly", "hello again"))
+        err = _error(await client.call_tool("write_procedure", {"name": "mcp_bly"}))
+        assert "changed in PyRI since it was checked out" in err, err
+        _result(await client.call_tool("read_procedure", {"name": "mcp_bly", "overwrite_local": True}))
+        with open(path) as f:
+            assert "hello blockly" in f.read()
+
+        cat = _result(await client.call_tool("blockly_block_catalog", {"query": "procedure result"}))
+        types = [b["type"] for b in cat]
+        assert "proc_result_set" in types
+        assert _result(await client.call_tool("release_procedure", {"name": "mcp_bly"}))["released"]
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        try:
+            variable_storage.delete_variable("procedure", "mcp_bly")
+        except Exception:
+            pass
