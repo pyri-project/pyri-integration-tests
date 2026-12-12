@@ -864,3 +864,98 @@ def test_mcp_resources(mcp_server, variable_storage):
     finally:
         variable_storage.delete_variable("globals", "mcp_res_speed")
         variable_storage.delete_variable("procedure", "mcp_res_proc")
+
+
+def test_mcp_debug(mcp_server, variable_storage):
+    """Debugging through the MCP server: a PyRI procedure stepped, a line breakpoint, its variables and its result;
+    a Blockly procedure with a breakpoint on a block named by its tree path"""
+    util.add_procedure(
+        variable_storage,
+        "mcp_dbg_py",
+        "def mcp_dbg_py(a):\n    x = 20\n    y = x + 1\n    print('y ' + str(y) + a)\n    proc_result_set('DBG')\n",
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage,
+        "mcp_dbg_bly",
+        {
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "procedures_defnoreturn",
+                        "id": "proc",
+                        "fields": {"NAME": "mcp_dbg_bly"},
+                        "inputs": {
+                            "STACK": {
+                                "block": {
+                                    "type": "variables_set",
+                                    "id": "set",
+                                    "fields": {"VAR": {"id": "v1"}},
+                                    "inputs": {"VALUE": {"block": {"type": "math_number", "fields": {"NUM": 5}}}},
+                                    "next": {
+                                        "block": {
+                                            "type": "text_print",
+                                            "id": "print",
+                                            "inputs": {"TEXT": {"block": {"type": "text", "fields": {"TEXT": "bly"}}}},
+                                        }
+                                    },
+                                }
+                            }
+                        },
+                    }
+                ],
+            },
+            "variables": [{"name": "my var", "id": "v1"}],
+        },
+        "blockly",
+    )
+
+    async def call(client, name, args=None):
+        return _result(await client.call_tool(name, args or {}))
+
+    async def check(client):
+        s = await call(client, "get_execution_state")
+        assert s["debug_supported"], s
+
+        s = await call(client, "debug_procedure", {"name": "mcp_dbg_py", "params": ["!"]})
+        assert s["run_state"] == "paused" and s["pause_reason"] == "entry", s
+        assert s["procedure_name"] == "mcp_dbg_py"
+        s = await call(client, "debug_step", {"kind": "over"})
+        assert s["pause_reason"] == "step" and s["frames"][-1]["line"] == 3, s
+        v = await call(client, "get_frame_variables")
+        assert {x["name"]: x["value"] for x in v["variables"]}["x"] == "20", v
+
+        r = await call(client, "set_breakpoints", {"name": "mcp_dbg_py", "lines": [5]})
+        assert r["lines"] == [5], r
+        s = await call(client, "debug_continue")
+        assert s["pause_reason"] == "breakpoint" and s["frames"][-1]["line"] == 5, s
+        v = await call(client, "get_frame_variables", {"frame": -1})
+        assert {x["name"]: x["value"] for x in v["variables"]}["y"] == "21", v
+        s = await call(client, "debug_continue")
+        assert s["run_state"] == "completed", s
+        assert s["result"]["result_code"] == "DBG" and s["result"]["printed"] == ["y 21!"], s
+        await call(client, "clear_breakpoints")
+
+        assert "No block at body[5]" in _error(
+            await client.call_tool("set_breakpoints", {"name": "mcp_dbg_bly", "blocks": ["body[5]"]})
+        )
+        await call(client, "set_breakpoints", {"name": "mcp_dbg_bly", "blocks": ["body[1]"]})
+        s = await call(client, "debug_procedure", {"name": "mcp_dbg_bly"})
+        assert s["frames"][-1]["block"] == "procedure", s
+        s = await call(client, "debug_continue")
+        assert s["pause_reason"] == "breakpoint" and s["frames"][-1]["block"] == "body[1].text_print", s
+        v = await call(client, "get_frame_variables")
+        assert {x["name"]: x["value"] for x in v["variables"]}["my var"] == "5", v
+        await call(client, "clear_breakpoints")
+        s = await call(client, "debug_continue")
+        assert s["run_state"] == "completed" and s["result"]["printed"] == ["bly"], s
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        for n in ("mcp_dbg_py", "mcp_dbg_bly"):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass
