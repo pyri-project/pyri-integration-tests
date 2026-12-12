@@ -794,3 +794,73 @@ def test_mcp_blockly_procedure(mcp_server, variable_storage):
             variable_storage.delete_variable("procedure", "mcp_bly")
         except Exception:
             pass
+
+
+def _run_with(mcp_server, fn, **client_args):
+    async def main():
+        async with Client(mcp_server, read_timeout_seconds=60, **client_args) as client:
+            await fn(client)
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(anyio.run, main).result()
+
+
+@pytest.mark.filterwarnings("ignore:resources/.*subscribe is removed")
+def test_mcp_resources(mcp_server, variable_storage):
+    """The procedure and global resources, and their change notifications: with resources/subscribe (the earlier
+    protocol versions, as most clients use) and with subscriptions/listen"""
+    from mcp.types import ResourceUpdatedNotification
+
+    util.add_global(variable_storage, "mcp_res_speed", "double", 1.5)
+    util.add_procedure(variable_storage, "mcp_res_proc", "def mcp_res_proc():\n    print('one')\n", "pyri")
+
+    def set_speed(v):
+        variable_storage.setf_variable_value("globals", "mcp_res_speed", RR.VarValue(v, "double"))
+
+    got = []
+
+    async def handler(msg):
+        if isinstance(msg, ResourceUpdatedNotification):
+            got.append(str(msg.params.uri))
+
+    async def legacy(client):
+        r = await client.read_resource("pyri://procedures/mcp_res_proc.py")
+        assert r.contents[0].text == "def mcp_res_proc():\n    print('one')\n"
+        r = await client.read_resource("pyri://globals/mcp_res_speed.json")
+        assert json.loads(r.contents[0].text)["value"] == [1.5]
+
+        await client.subscribe_resource("pyri://globals/mcp_res_speed.json")
+        # The watcher starts with the first subscription: change the value until the notification comes
+        with anyio.fail_after(30):
+            v = 2.0
+            while not got:
+                await anyio.to_thread.run_sync(set_speed, v)
+                v += 1
+                await anyio.sleep(0.5)
+        assert set(got) == {"pyri://globals/mcp_res_speed.json"}
+        r = await client.read_resource("pyri://globals/mcp_res_speed.json")
+        assert json.loads(r.contents[0].text)["value"][0] >= 2.0
+
+    async def listen(client):
+        async with client.listen(resource_subscriptions=["pyri://procedures/mcp_res_proc.py"]) as sub:
+            with anyio.fail_after(30):
+                n = 0
+                while True:
+                    n += 1
+                    src = f"def mcp_res_proc():\n    print('{n}')\n"
+                    await anyio.to_thread.run_sync(
+                        lambda: variable_storage.setf_variable_value(
+                            "procedure", "mcp_res_proc", RR.VarValue(src, "string")
+                        )
+                    )
+                    with anyio.move_on_after(2):
+                        event = await sub.__anext__()
+                        break
+            assert str(event.uri) == "pyri://procedures/mcp_res_proc.py"
+
+    try:
+        _run_with(mcp_server, legacy, mode="legacy", message_handler=handler)
+        _run_with(mcp_server, listen)
+    finally:
+        variable_storage.delete_variable("globals", "mcp_res_speed")
+        variable_storage.delete_variable("procedure", "mcp_res_proc")
