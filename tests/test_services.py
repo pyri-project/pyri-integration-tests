@@ -619,7 +619,7 @@ def test_robot_movej_background_fault_not_waited(sim_devices, variable_storage, 
 
 
 def test_stop_during_blocking_motion(sim_devices, variable_storage, sandbox, mini_sim):
-    """stop_all during robot_movej with wait True stops the robot and ends the run stopped"""
+    """stop_all during robot_movej with wait True stops the robot at once and ends the run stopped"""
     target = [70.0, -50.0, 50.0, -70.0, -70.0, 70.0]
     util.add_procedure(
         variable_storage,
@@ -644,8 +644,7 @@ def test_stop_during_blocking_motion(sim_devices, variable_storage, sandbox, min
     assert time.monotonic() - t0 < 1
     t.join(15)
     assert not t.is_alive()
-    # The motion service's Abort waits for its Next, which the robot answers within 5 s
-    assert time.monotonic() - t0 < 8
+    assert time.monotonic() - t0 < 2
     assert "error" in result, result
     state, message = _run_state(sandbox)
     assert state == "stopped", message
