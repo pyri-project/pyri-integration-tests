@@ -347,3 +347,241 @@ def test_mcp_run_procedure(mcp_server, variable_storage):
                 variable_storage.delete_variable("procedure", n)
             except Exception:
                 pass
+
+
+MAIN_PROGRAM_FILE = """\
+steps:
+  - name: first
+    procedure: mcp_prog_a
+    next:
+      - {result: DEFAULT, op: next}
+  - name: second
+    procedure: mcp_prog_b
+    args: [x]
+    next:
+      - {result: DEFAULT, op: stop}
+"""
+
+
+def _delete_main(variable_storage):
+    try:
+        variable_storage.delete_variable("program", "main")
+    except Exception:
+        pass
+
+
+def test_mcp_main_program(mcp_server, variable_storage, program_master):
+    """Create the main program through the MCP server, run it and step it, edit it (the steps keep their UUIDs), and
+    see its output"""
+    util.add_global(variable_storage, "mcp_prog_trace", "string", "")
+    util.add_procedure(
+        variable_storage,
+        "mcp_prog_a",
+        "def mcp_prog_a():\n    print('step a ran')\n"
+        '    global_variable_set("mcp_prog_trace", global_variable_get("mcp_prog_trace") + "a")\n',
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage,
+        "mcp_prog_b",
+        "def mcp_prog_b(arg):\n    print('step b ran with ' + arg)\n"
+        '    global_variable_set("mcp_prog_trace", global_variable_get("mcp_prog_trace") + "b")\n',
+        "pyri",
+    )
+    util.add_procedure(
+        variable_storage, "mcp_prog_fail", "def mcp_prog_fail():\n    raise ValueError('mcp step failed')\n", "pyri"
+    )
+    # The program master's active program stays main (its default, and what the other tests load)
+    _delete_main(variable_storage)
+
+    def trace():
+        return variable_storage.getf_variable_value("globals", "mcp_prog_trace").data
+
+    def reset_trace():
+        variable_storage.setf_variable_value("globals", "mcp_prog_trace", RR.VarValue("", "string"))
+
+    async def wait_stopped(client, timeout=60):
+        t_end = anyio.current_time() + timeout
+        while True:
+            s = _result(await client.call_tool("get_program_state", {}))
+            if not s["running"] and not s["stepping"]:
+                return s
+            assert anyio.current_time() < t_end, s
+            await anyio.sleep(0.2)
+
+    async def check(client):
+        s = _result(await client.call_tool("get_program_state", {}))
+        assert s["steps"] is None
+
+        r = _result(await client.call_tool("read_program", {}))
+        assert r["new"] is True and r["path"].endswith("programs/main.yaml")
+        with open(r["path"], "w") as f:
+            f.write(MAIN_PROGRAM_FILE.replace("mcp_prog_b", "mcp_prog_missing"))
+        w = _result(await client.call_tool("write_program", {}))
+        assert w["result"] == "created", w
+        assert any("mcp_prog_missing" in x for x in w["warnings"])
+        info = variable_storage.getf_variable_info("program", "main")
+        assert info.datatype == "tech.pyri.program_master.PyriProgram" and list(info.tags) == ["system:program"]
+
+        with open(r["path"], "w") as f:
+            f.write(MAIN_PROGRAM_FILE)
+        w = _result(await client.call_tool("write_program", {}))
+        assert w["result"] == "written" and w["reloaded"] is True and "warnings" not in w, w
+        stored = variable_storage.getf_variable_value("program", "main").data
+        assert [s.step_name for s in stored.steps] == ["first", "second"]
+        assert list(stored.steps[1].procedure_args) == ["x"]
+        ids = {s.step_name: s.step_id[0]["uuid_bytes"].tobytes() for s in stored.steps}
+
+        # Run it: both steps, and their output
+        await anyio.to_thread.run_sync(reset_trace)
+        _result(await client.call_tool("get_output", {}))
+        _result(await client.call_tool("clear_step_pointer", {}))
+        _result(await client.call_tool("run_program", {}))
+        s = await wait_stopped(client)
+        assert "error" not in s["flags"], s
+        assert await anyio.to_thread.run_sync(trace) == "ab"
+        out = _result(await client.call_tool("get_output", {}))
+        texts = [e["text"] for e in out["entries"]]
+        assert "step a ran" in texts and "step b ran with x" in texts, texts
+
+        # Step: one step at a time
+        await anyio.to_thread.run_sync(reset_trace)
+        _result(await client.call_tool("set_step_pointer", {"step": "second"}))
+        assert _result(await client.call_tool("get_program_state", {}))["current_step"] == "second"
+        _result(await client.call_tool("step_program", {}))
+        await wait_stopped(client)
+        assert await anyio.to_thread.run_sync(trace) == "b"
+
+        # Edit: a new step that the first one jumps to, and a failing one. The old steps keep their UUIDs
+        r = _result(await client.call_tool("read_program", {}))
+        with open(r["path"]) as f:
+            assert f.read() == MAIN_PROGRAM_FILE
+        with open(r["path"], "w") as f:
+            f.write(
+                MAIN_PROGRAM_FILE.replace("{result: DEFAULT, op: next}", "{result: DEFAULT, op: jump, target: fails}")
+                + "  - name: fails\n    procedure: mcp_prog_fail\n"
+            )
+        assert _result(await client.call_tool("write_program", {}))["result"] == "written"
+        stored = variable_storage.getf_variable_value("program", "main").data
+        assert {s.step_name: s.step_id[0]["uuid_bytes"].tobytes() for s in stored.steps if s.step_name in ids} == ids
+        fails_id = stored.steps[2].step_id[0]["uuid_bytes"].tobytes()
+        assert stored.steps[0].next[0].op_code == 3
+        assert stored.steps[0].next[0].jump_target[0]["uuid_bytes"].tobytes() == fails_id
+
+        await anyio.to_thread.run_sync(reset_trace)
+        _result(await client.call_tool("clear_step_pointer", {}))
+        _result(await client.call_tool("run_program", {}))
+        s = await wait_stopped(client)
+        assert "error" in s["flags"], s
+        assert await anyio.to_thread.run_sync(trace) == "a"
+        out = _result(await client.call_tool("get_output", {}))
+        assert any("mcp step failed" in e["text"] and e["type"] == "error" for e in out["entries"]), out
+        s = _result(await client.call_tool("clear_program_errors", {}))
+        assert "error" not in s["flags"]
+
+        # Someone saves the program in the WebUI: the write is refused
+        await anyio.to_thread.run_sync(
+            lambda: variable_storage.setf_variable_value(
+                "program",
+                "main",
+                RR.VarValue(
+                    util.make_program(program_master, [("only", "mcp_prog_a")]), "tech.pyri.program_master.PyriProgram"
+                ),
+            )
+        )
+        with open(r["path"], "a") as f:
+            f.write("  - name: extra\n    procedure: mcp_prog_a\n")
+        assert "changed in PyRI" in _error(await client.call_tool("write_program", {}))
+        r = _result(await client.call_tool("read_program", {"overwrite_local": True}))
+        with open(r["path"]) as f:
+            assert (
+                f.read()
+                == "steps:\n  - name: only\n    procedure: mcp_prog_a\n    next:\n      - {result: DEFAULT, op: stop}\n"
+            )
+        assert _result(await client.call_tool("release_program", {}))["released"]
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        _delete_main(variable_storage)
+        for n in ("mcp_prog_a", "mcp_prog_b", "mcp_prog_fail"):
+            try:
+                variable_storage.delete_variable("procedure", n)
+            except Exception:
+                pass
+        variable_storage.delete_variable("globals", "mcp_prog_trace")
+
+
+def test_mcp_stop_all(mcp_server, variable_storage, program_master):
+    """stop_all stops a procedure that runs for ever, and the main program that runs it"""
+    util.add_procedure(
+        variable_storage,
+        "mcp_stop_forever",
+        "def mcp_stop_forever():\n    print('looping')\n    while True:\n        time_wait(0.1)\n",
+        "pyri",
+    )
+    _delete_main(variable_storage)
+    program = util.make_program(program_master, [("loop", "mcp_stop_forever")])
+    persistence, _ = util._var_consts(variable_storage)
+    variable_storage.add_variable3(
+        util.new_variable_definition(
+            RR.RobotRaconteurNode.s,
+            variable_storage,
+            "program",
+            "main",
+            "tech.pyri.program_master.PyriProgram",
+            RR.VarValue(program, "tech.pyri.program_master.PyriProgram"),
+            ["system:program"],
+            persistence=persistence["const"],
+        ),
+        True,
+    )
+    program_master.load_program("main")
+
+    async def check(client):
+        _result(await client.call_tool("clear_step_pointer", {}))
+        s = _result(await client.call_tool("run_program", {}))
+        assert s["running"], s
+        t_end = anyio.current_time() + 30
+        while not any(e["text"] == "looping" for e in _result(await client.call_tool("get_output", {}))["entries"]):
+            assert anyio.current_time() < t_end
+            await anyio.sleep(0.2)
+
+        assert _result(await client.call_tool("stop_all", {}))["stopped"]
+        t_end = anyio.current_time() + 30
+        while _result(await client.call_tool("get_program_state", {}))["running"]:
+            assert anyio.current_time() < t_end, "the main program didn't stop"
+            await anyio.sleep(0.2)
+        # stop_all with nothing running does nothing
+        assert _result(await client.call_tool("stop_all", {}))["stopped"]
+        _result(await client.call_tool("clear_program_errors", {}))
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        _delete_main(variable_storage)
+        variable_storage.delete_variable("procedure", "mcp_stop_forever")
+
+
+def test_mcp_read_only(pyri_core, pyri_env, tmp_path):
+    """--read-only leaves out the tools that change PyRI; --allow-run adds the run tools back"""
+    reads = {"list_procedures", "read_procedure", "read_program", "get_program_state", "get_output"}
+    stops = {"stop_all", "stop_program", "pause_program"}
+    runs = {"run_procedure", "run_program", "step_program"}
+    writes = {"write_procedure", "write_program", "write_user_module", "set_step_pointer", "clear_program_errors"}
+    for flags, expected, absent in (
+        (["--read-only"], reads | stops, runs | writes),
+        (["--read-only", "--allow-run"], reads | stops | runs, writes),
+    ):
+        params = StdioServerParameters(
+            command=util.console_script("pyri-mcp"),
+            args=["--device-manager-url", util.DEVICE_MANAGER_URL, "--checkout-dir", str(tmp_path / "c"), *flags],
+            env=pyri_env,
+            cwd=str(tmp_path),
+        )
+
+        async def check(client, expected=expected, absent=absent):
+            tools = {t.name for t in (await client.list_tools()).tools}
+            assert expected <= tools and not (absent & tools), tools
+
+        _run(params, check)
