@@ -1175,3 +1175,108 @@ def test_mcp_sandbox_subtools(mcp_server, sim_devices, mini_sim, variable_storag
             variable_storage.delete_variable("user_module", "mcp_cell")
         except Exception:
             pass
+
+
+def test_mcp_jog_subtools(mcp_server, sim_devices, mini_sim):
+    """robotics.jog_to_joints and jog_joint jog the simulator robot through the jog service, at most at
+    --max-jog-speed; a long jog returns an action id; stop_jog, stop_all and a cancelled call stop it; nothing else
+    runs while it moves, and it doesn't start while the sandbox runs something"""
+
+    def sim_deg():
+        return np.rad2deg(np.asarray(mini_sim.robot_state.PeekInValue()[0].joint_position))
+
+    async def wait_stopped():
+        q = sim_deg()
+        for _ in range(50):
+            await anyio.sleep(0.3)
+            q2 = sim_deg()
+            if np.allclose(q, q2, atol=0.01):
+                return q2
+            q = q2
+        raise AssertionError("the robot didn't stop")
+
+    def jog(target, speed=25, wait=30):
+        return {
+            "tool": "robotics.jog_to_joints",
+            "arguments": {"joint_position_deg": target, "speed": speed},
+            "wait": wait,
+        }
+
+    async def check(client):
+        tools = {
+            t["name"]: t for t in _result(await client.call_tool("list_plugin_tools", {"plugin": "robotics"}))["tools"]
+        }
+        assert tools["robotics.jog_to_joints"]["runs_in"] == "client" and tools["robotics.stop_jog"]["kind"] == "stop"
+
+        home = [0.0, -80.0, 80.0, -90.0, -80.0, 0.0]
+        r = _result(await client.call_tool("plugin_action", jog(home)))
+        assert r["status"] == "success", r
+        np.testing.assert_allclose(r["result"]["joint_position_deg"], home, atol=0.5)
+        np.testing.assert_allclose(sim_deg(), home, atol=0.5)
+
+        r = _result(
+            await client.call_tool(
+                "plugin_action",
+                {
+                    "tool": "robotics.jog_joint",
+                    "arguments": {"joint": 1, "position_deg": 10, "relative": True},
+                    "wait": 30,
+                },
+            )
+        )
+        assert r["status"] == "success", r
+        np.testing.assert_allclose(sim_deg(), [10.0] + home[1:], atol=0.5)
+
+        e = _error(await client.call_tool("plugin_action", jog(home, speed=50)))
+        assert "above this server's limit for jogging, 25%" in e
+        e = _error(await client.call_tool("plugin_action", jog([500, 0, 0, 0, 0, 0])))
+        assert "robotics.jog_to_joints failed" in e and "limits" in e
+
+        # A long jog: still moving after the wait; nothing else moves meanwhile; stop_jog stops it
+        far = [-70.0, -60.0, 60.0, -90.0, -60.0, -50.0]
+        r = _result(await client.call_tool("plugin_action", jog(far, speed=3, wait=0.5)))
+        assert r["status"] == "running", r
+        aid = r["action_id"]
+        assert len(r["progress"]["joint_position_deg"]) == 6
+        e = _error(await client.call_tool("run_procedure", {"name": "anything"}))
+        assert "is still moving" in e
+        r = _result(await client.call_tool("plugin_action", {"tool": "robotics.stop_jog"}))
+        q_stopped = await wait_stopped()
+        assert not np.allclose(q_stopped, far, atol=1.0)
+        r = _result(await client.call_tool("get_plugin_action", {"action_id": aid, "wait": 20}))
+        assert r["status"] != "running", r
+
+        # stop_all stops a jog
+        r = _result(await client.call_tool("plugin_action", jog(home, speed=3, wait=0.5)))
+        assert r["status"] == "running", r
+        aid = r["action_id"]
+        r = _result(await client.call_tool("stop_all", {}))
+        assert r["actions_stopped"] == [aid]
+        q_stopped2 = await wait_stopped()
+        assert not np.allclose(q_stopped2, home, atol=1.0) and not np.allclose(q_stopped2, q_stopped, atol=0.05)
+        r = _result(await client.call_tool("get_plugin_action", {"action_id": aid, "wait": 20}))
+        assert r["status"] == "stopped", r
+
+        # A cancelled call stops its jog
+        with anyio.move_on_after(1.5):
+            await client.call_tool("plugin_action", jog(far, speed=3))
+        q_cancelled = await wait_stopped()
+        assert not np.allclose(q_cancelled, far, atol=1.0) and not np.allclose(q_cancelled, q_stopped2, atol=0.05)
+
+        # Not while the sandbox runs something
+        r = _result(
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": far, "speed": 2}, "wait": 0.5},
+            )
+        )
+        assert r["status"] == "running", r
+        e = _error(await client.call_tool("plugin_action", jog(home)))
+        assert "The sandbox is running" in e
+        _result(await client.call_tool("stop_all", {}))
+        await wait_stopped()
+
+        r = _result(await client.call_tool("plugin_action", jog(home)))
+        assert r["status"] == "success", r
+
+    _run(mcp_server, check)
