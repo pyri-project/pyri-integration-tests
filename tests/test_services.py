@@ -1,6 +1,7 @@
 """Integration tests of the PyRI services, run by pyri-core, with the mini training simulator as the robot cell"""
 
 import json
+import threading
 import time
 import uuid
 
@@ -501,6 +502,157 @@ def test_robot_movej_degrees(sim_devices, variable_storage, sandbox, mini_sim):
     res = util.run_procedure(sandbox, "test_movej_degrees", timeout=120)
     np.testing.assert_allclose(_sim_joint_position(mini_sim), target, atol=0.5)
     np.testing.assert_allclose(json.loads(res.printed[-1]), target, atol=0.5)
+
+
+def _run_state(sandbox):
+    """The sandbox's run state name: running, completed, error, stopped..."""
+    names = {
+        v: k
+        for k, v in RR.RobotRaconteurNode.s.GetConstants("tech.pyri.sandbox", sandbox)["ProcedureRunStateCode"].items()
+    }
+    gen = sandbox.getf_execution_state()
+    try:
+        s = gen.Next()
+    finally:
+        gen.Close()
+    return names[s.run_state], s.error_message
+
+
+def _run_procedure_in_thread(sandbox, name, timeout=120):
+    result = {}
+
+    def run():
+        try:
+            result["res"] = util.run_procedure(sandbox, name, timeout=timeout)
+        except Exception as e:
+            result["error"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, result
+
+
+def _halt_sim_robot_while_moving(mini_sim):
+    """Wait until the simulator robot moves, then halt it: the motion fails partway"""
+    start = _sim_joint_position(mini_sim)
+    util.wait_for(
+        lambda: np.max(np.abs(_sim_joint_position(mini_sim) - start)) > 1.0, 30, "robot moving", interval=0.05
+    )
+    modes = RR.RobotRaconteurNode.s.GetConstants("com.robotraconteur.robotics.robot", mini_sim)["RobotCommandMode"]
+    mini_sim.command_mode = modes["halt"]
+
+
+def test_robot_movej_background(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_movej with wait False returns at once; time_wait_for_completion waits for the motion"""
+    target = [-10.0, -70.0, 70.0, -90.0, -90.0, 0.0]
+    util.add_procedure(
+        variable_storage,
+        "test_movej_background",
+        "\n".join(
+            [
+                "def test_movej_background():",
+                f"    robot_movej({np.deg2rad(target).tolist()!r}, 100, False)",
+                "    print('started')",
+                "    time_wait_for_completion('robot', 60)",
+                "    print(geometry_radians_to_degrees(robot_get_joint_position()))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_movej_background", timeout=120)
+    assert res.printed[0] == "started"
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), target, atol=0.5)
+    np.testing.assert_allclose(json.loads(res.printed[-1]), target, atol=0.5)
+
+
+def test_robot_movej_background_fault(sim_devices, variable_storage, sandbox, mini_sim):
+    """A background motion that fails partway: time_wait_for_completion raises the error"""
+    util.add_procedure(
+        variable_storage,
+        "test_movej_bg_fault",
+        "\n".join(
+            [
+                "def test_movej_bg_fault():",
+                "    robot_movej(geometry_degrees_to_radians([60.0, -60.0, 60.0, -60.0, -60.0, 60.0]), 5, False)",
+                "    time_wait_for_completion('robot', 60)",
+                "    print('arrived')",
+            ]
+        ),
+        "pyri",
+    )
+    t, result = _run_procedure_in_thread(sandbox, "test_movej_bg_fault")
+    _halt_sim_robot_while_moving(mini_sim)
+    t.join(60)
+    assert not t.is_alive()
+    assert "error" in result, result
+    state, message = _run_state(sandbox)
+    assert state == "error", message
+    assert "Timeout" not in message
+    # Halted partway
+    assert np.max(np.abs(_sim_joint_position(mini_sim) - [60.0, -60.0, 60.0, -60.0, -60.0, 60.0])) > 5
+
+
+def test_robot_movej_background_fault_not_waited(sim_devices, variable_storage, sandbox, mini_sim):
+    """A background motion that fails partway, with no wait: the run ends with the error"""
+    util.add_procedure(
+        variable_storage,
+        "test_movej_bg_fault_nowait",
+        "\n".join(
+            [
+                "def test_movej_bg_fault_nowait():",
+                "    robot_movej(geometry_degrees_to_radians([-60.0, -90.0, 90.0, -90.0, -90.0, -60.0]), 5, False)",
+                "    time_wait(6)",
+                "    print('done')",
+            ]
+        ),
+        "pyri",
+    )
+    t, result = _run_procedure_in_thread(sandbox, "test_movej_bg_fault_nowait")
+    _halt_sim_robot_while_moving(mini_sim)
+    t.join(60)
+    assert not t.is_alive()
+    assert "error" in result, result
+    state, message = _run_state(sandbox)
+    assert state == "error", message
+    assert 'device "robot" failed' in message
+    assert np.max(np.abs(_sim_joint_position(mini_sim) - [-60.0, -90.0, 90.0, -90.0, -90.0, -60.0])) > 5
+
+
+def test_stop_during_blocking_motion(sim_devices, variable_storage, sandbox, mini_sim):
+    """stop_all during robot_movej with wait True stops the robot at once and ends the run stopped"""
+    target = [70.0, -50.0, 50.0, -70.0, -70.0, 70.0]
+    util.add_procedure(
+        variable_storage,
+        "test_movej_stop",
+        "\n".join(
+            [
+                "def test_movej_stop():",
+                f"    robot_movej(geometry_degrees_to_radians({target!r}), 5, True)",
+                "    print('arrived')",
+            ]
+        ),
+        "pyri",
+    )
+    t, result = _run_procedure_in_thread(sandbox, "test_movej_stop")
+    start = _sim_joint_position(mini_sim)
+    util.wait_for(
+        lambda: np.max(np.abs(_sim_joint_position(mini_sim) - start)) > 1.0, 30, "robot moving", interval=0.05
+    )
+    t0 = time.monotonic()
+    sandbox.stop_all()
+    # stop_all doesn't wait for the motion to end
+    assert time.monotonic() - t0 < 1
+    t.join(15)
+    assert not t.is_alive()
+    assert time.monotonic() - t0 < 2
+    assert "error" in result, result
+    state, message = _run_state(sandbox)
+    assert state == "stopped", message
+    # The robot stopped short of the target, and stays there
+    stopped_at = _sim_joint_position(mini_sim)
+    assert np.max(np.abs(stopped_at - target)) > 5
+    time.sleep(1)
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), stopped_at, atol=0.5)
 
 
 def test_jog_cartesian(sim_devices, variable_storage, sandbox, mini_sim):
