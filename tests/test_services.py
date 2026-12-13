@@ -726,6 +726,101 @@ def test_jog_cartesian(sim_devices, variable_storage, sandbox, mini_sim):
     np.testing.assert_allclose(_sim_joint_position(mini_sim), q1, atol=0.1)
 
 
+def test_robot_motion_refuses_bad_arguments(sim_devices, variable_storage, sandbox, mini_sim):
+    """The motion service checks the speed and the joint limits before it moves, and the procedure fails with the
+    reason"""
+    cases = {
+        "test_movej_speed_0": ("robot_movej([0.1, -1.4, 1.4, -1.5, -1.4, 0.2], 0, True)", "speed percentage"),
+        "test_movej_beyond_limits": ("robot_movej([0.0, -1.4, 1.4, -1.5, -1.4, 20.0], 50, True)", "outside the limits"),
+        "test_movej_too_few_joints": ("robot_movej([0.0, -1.4, 1.4], 50, True)", "has 3 values"),
+    }
+    q0 = _sim_joint_position(mini_sim)
+    for name, (call, message) in cases.items():
+        util.add_procedure(variable_storage, name, f"def {name}():\n    {call}\n", "pyri")
+        with pytest.raises(RR.RobotRaconteurException, match=message):
+            util.run_procedure(sandbox, name, timeout=60)
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), q0, atol=0.1)
+
+
+def test_robot_get_end_pose_frame_any_case(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_get_end_pose takes "robot" or "world" in any case, as its docs say"""
+    util.add_procedure(
+        variable_storage,
+        "test_end_pose_frames",
+        "\n".join(
+            [
+                "def test_end_pose_frames():",
+                "    a = robot_get_end_pose('robot')",
+                "    b = robot_get_end_pose('ROBOT')",
+                "    print(geometry_pose_component_get(a, 'X') == geometry_pose_component_get(b, 'X'))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_end_pose_frames", timeout=60)
+    assert res.printed[-1] == "True"
+    util.add_procedure(
+        variable_storage,
+        "test_end_pose_bad_frame",
+        "def test_end_pose_bad_frame():\n    robot_get_end_pose('elbow')\n",
+        "pyri",
+    )
+    with pytest.raises(RR.RobotRaconteurException, match='Unknown frame "elbow"'):
+        util.run_procedure(sandbox, "test_end_pose_bad_frame", timeout=60)
+
+
+def test_robot_tool_gripper(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_tool_gripper opens and closes the active tool, as an action of the tool device"""
+    util.add_procedure(
+        variable_storage,
+        "test_gripper",
+        "def test_gripper():\n    robot_tool_gripper(1)\n    robot_tool_gripper(0)\n    print('done')\n",
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_gripper", timeout=60)
+    assert res.printed[-1] == "done"
+
+
+def test_jog_errors_are_raised(sim_devices, variable_storage, sandbox, mini_sim):
+    """The jog service raises its errors (joint limits, a joint that doesn't exist, the robot's own refusal) instead
+    of printing them and returning as if it had moved"""
+    from pyri.device_manager_client import DeviceManagerClient
+
+    d = DeviceManagerClient(util.DEVICE_MANAGER_URL, autoconnect=False)
+    d.refresh_devices(5)
+    d.connect_device("robotics_jog")
+    jog_service = util.wait_for(
+        lambda: d.get_device_client("robotics_jog", 1),
+        timeout=30,
+        message="could not connect to the robotics jog service",
+    )
+    jog = jog_service.get_jog("robot")
+    jog.setf_jog_mode()
+    q0 = np.deg2rad(_sim_joint_position(mini_sim))
+
+    beyond = q0.copy()
+    beyond[5] = 20.0
+    with pytest.raises(RR.InvalidArgumentException, match="outside the limits of joint 6"):
+        jog.jog_joints_to_angles(beyond, 50)
+    with pytest.raises(RR.InvalidArgumentException, match="Joint index 9"):
+        jog.jog_joint_to_angle(9, 0.1, 50)
+    with pytest.raises(RR.InvalidArgumentException, match="speed percentage"):
+        jog.jog_joints_to_angles(q0, 0)
+
+    # In halt mode the robot refuses to jog: the caller hears about it
+    jog.setf_halt_mode()
+    target = q0.copy()
+    target[0] += np.deg2rad(5)
+    with pytest.raises(RR.RobotRaconteurException):
+        jog.jog_joints_to_angles(target, 50)
+    np.testing.assert_allclose(np.deg2rad(_sim_joint_position(mini_sim)), q0, atol=0.01)
+
+    # In jog mode it moves
+    jog.setf_jog_mode()
+    jog.jog_joints_to_angles(target, 50)
+    np.testing.assert_allclose(np.deg2rad(_sim_joint_position(mini_sim)), target, atol=0.01)
+
+
 def test_robot_movej_blockly(sim_devices, variable_storage, sandbox, mini_sim):
     """The same through a Blockly procedure, using the PyRI robotics blocks, with the joint position in degrees
     converted by the degrees to radians block"""
