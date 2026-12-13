@@ -1051,3 +1051,127 @@ def test_mcp_plugin_tools(mcp_server, sim_devices, mini_sim):
         assert "robotics.get_robot_state failed" in e and "nope" in e
 
     _run(mcp_server, check)
+
+
+MCP_CELL = '''
+from pyri.user_module import mcp_tool
+from pyri.robotics.sandbox_functions import robot_get_joint_position, robot_movej
+import math
+
+
+@mcp_tool(kind="read")
+def where() -> list:
+    """The robot's joint positions in degrees"""
+    print("reading")
+    return [math.degrees(q) for q in robot_get_joint_position()]
+
+
+@mcp_tool(kind="read")
+def sneaky() -> None:
+    """A read subtool that tries to move the robot"""
+    robot_movej(robot_get_joint_position(), 10, True)
+'''
+
+
+def test_mcp_sandbox_subtools(mcp_server, sim_devices, mini_sim, variable_storage):
+    """Subtools that run in the sandbox: robotics.move_joints and a user module's @mcp_tool subtools; a read subtool
+    can't move the robot; a long move returns its run number, get_plugin_action follows it, and stop_all and a
+    cancelled call stop it"""
+    util.add_user_module(variable_storage, "mcp_cell", MCP_CELL)
+
+    def sim_deg():
+        return np.rad2deg(np.asarray(mini_sim.robot_state.PeekInValue()[0].joint_position))
+
+    async def wait_stopped():
+        """Wait until the simulator robot stops moving; returns its joint positions"""
+        q = sim_deg()
+        for _ in range(50):
+            await anyio.sleep(0.3)
+            q2 = sim_deg()
+            if np.allclose(q, q2, atol=0.01):
+                return q2
+            q = q2
+        raise AssertionError("the robot didn't stop")
+
+    async def check(client):
+        tools = {t["name"]: t for t in _result(await client.call_tool("list_plugin_tools", {}))["tools"]}
+        assert tools["robotics.move_joints"]["runs_in"] == "sandbox" and tools["robotics.move_joints"]["kind"] == "run"
+        assert tools["robotics.move_linear"]["input_schema"]["required"] == ["position_m", "orientation_rpy_deg"]
+        assert tools["mcp_cell.where"]["user_module"] == "mcp_cell" and tools["mcp_cell.where"]["kind"] == "read"
+        functions = {f["name"]: f for f in _result(await client.call_tool("list_sandbox_functions", {"full": True}))}
+        assert functions["robot_movej"]["physical"] is True and "physical" not in functions["robot_get_joint_position"]
+
+        target = [10.0, -80.0, 80.0, -90.0, -80.0, 15.0]
+        r = _result(
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": target, "speed": 100}, "wait": 30},
+            )
+        )
+        assert r["status"] == "success", r
+        np.testing.assert_allclose(r["result"]["joint_position_deg"], target, atol=0.5)
+        np.testing.assert_allclose(sim_deg(), target, atol=0.5)
+        assert r["run_number"] > 0
+
+        r = _result(await client.call_tool("plugin_read", {"tool": "mcp_cell.where"}))
+        np.testing.assert_allclose(r["result"], target, atol=0.5)
+        assert r["printed"] == ["reading"]
+
+        e = _error(await client.call_tool("plugin_read", {"tool": "mcp_cell.sneaky"}))
+        assert "mcp_cell.sneaky failed" in e and "moves hardware" in e
+
+        e = _error(
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": [500, 0, 0, 0, 0, 0]}},
+            )
+        )
+        assert "robotics.move_joints failed" in e
+
+        e = _error(await client.call_tool("plugin_action", {"tool": "robotics.move_joints", "arguments": {}}))
+        assert "joint_position_deg: required" in e
+
+        # A slow move: still running after the wait; stop_all stops it
+        far = [-60.0, -60.0, 60.0, -90.0, -60.0, -40.0]
+        r = _result(
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": far, "speed": 5}, "wait": 0.5},
+            )
+        )
+        assert r["status"] == "running", r
+        n = r["run_number"]
+        r = _result(await client.call_tool("get_plugin_action", {"run_number": n, "wait": 0.5}))
+        assert r["status"] == "running"
+        _result(await client.call_tool("stop_all", {}))
+        e = _error(await client.call_tool("get_plugin_action", {"run_number": n, "wait": 15}))
+        assert f"robotics.move_joints was stopped (run {n})" in e or "failed" in e, e
+        q_stopped = await wait_stopped()
+        assert not np.allclose(q_stopped, far, atol=1.0)
+
+        # A cancelled call stops its run
+        with anyio.move_on_after(1.5):
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": far, "speed": 5}, "wait": 30},
+            )
+        q_cancelled = await wait_stopped()
+        assert not np.allclose(q_cancelled, far, atol=1.0)
+        assert not np.allclose(q_cancelled, q_stopped, atol=0.05), "the cancelled move didn't start"
+
+        # The sandbox is free again
+        r = _result(
+            await client.call_tool(
+                "plugin_action",
+                {"tool": "robotics.move_joints", "arguments": {"joint_position_deg": target, "speed": 100}, "wait": 30},
+            )
+        )
+        assert r["status"] == "success", r
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        try:
+            variable_storage.delete_variable("user_module", "mcp_cell")
+        except Exception:
+            pass
