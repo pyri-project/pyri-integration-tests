@@ -121,7 +121,8 @@ class _Gen:
                 else:
                     body[f["name"]] = self.rng.choice(opts)
             elif f["kind"] == "number":
-                body[f["name"]] = self.rng.choice([0, 1, 3, 10])
+                # Not 0: some number fields have a minimum of 1 (the robot motions' SPEED), and Blockly clamps them
+                body[f["name"]] = self.rng.choice([1, 3, 10])
             elif f["kind"] == "checkbox":
                 body[f["name"]] = self.rng.choice([True, False])
             elif f["kind"] == "variable":
