@@ -1022,3 +1022,32 @@ def test_mcp_find_and_add_devices(mcp_server, sim_devices, raw_service):
                 sim_devices.remove_device(n)
             except Exception:
                 pass
+
+
+def test_mcp_plugin_tools(mcp_server, sim_devices, mini_sim):
+    """pyri-robotics' subtools: list_plugin_tools lists them, and plugin_read runs robotics.get_robot_state against the
+    simulator robot"""
+
+    async def check(client):
+        tools = _result(await client.call_tool("list_plugin_tools", {"plugin": "robotics"}))["tools"]
+        by_name = {t["name"]: t for t in tools}
+        entry = by_name["robotics.get_robot_state"]
+        assert entry["kind"] == "read" and entry["runs_in"] == "client"
+        assert entry["input_schema"]["properties"]["robot"]["default"] == "robot"
+
+        q_sim = np.asarray(mini_sim.robot_state.PeekInValue()[0].joint_position)
+        r = _result(await client.call_tool("plugin_read", {"tool": "robotics.get_robot_state"}))
+        state = r["result"]
+        assert state["robot"] == "robot"
+        np.testing.assert_allclose(state["joint_position_rad"], q_sim, atol=1e-3)
+        np.testing.assert_allclose(state["joint_position_deg"], np.rad2deg(q_sim), atol=0.1)
+        assert len(state["joint_lower_limit_deg"]) == len(q_sim)
+        assert len(state["end_pose"]["position_m"]) == 3 and len(state["end_pose"]["orientation_quaternion_wxyz"]) == 4
+        assert isinstance(state["command_mode"], str) and isinstance(state["state_flags"], list)
+
+        e = _error(
+            await client.call_tool("plugin_read", {"tool": "robotics.get_robot_state", "arguments": {"robot": "nope"}})
+        )
+        assert "robotics.get_robot_state failed" in e and "nope" in e
+
+    _run(mcp_server, check)
