@@ -205,6 +205,7 @@ def test_stop_during_time_wait(variable_storage, sandbox, reader):
     t.join(15)
     assert not t.is_alive()
     assert time.monotonic() - t0 < 2.5
-    s = reader.wait(lambda s: s["run_state"] == "stopped", message="stopped")
-    assert s["procedure_name"] == "test_exec_stop_wait"
+    s = reader.wait(
+        lambda s: s["run_state"] == "stopped" and s["procedure_name"] == "test_exec_stop_wait", message="stopped"
+    )
     assert s["frames"][-1][1:4] == ("test_exec_stop_wait", "test_exec_stop_wait", 2)

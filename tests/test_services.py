@@ -618,6 +618,32 @@ def test_robot_movej_background_fault_not_waited(sim_devices, variable_storage, 
     assert np.max(np.abs(_sim_joint_position(mini_sim) - [-60.0, -90.0, 90.0, -90.0, -90.0, -60.0])) > 5
 
 
+def test_robot_movej_background_stopped_when_procedure_ends(sim_devices, variable_storage, sandbox, mini_sim):
+    """A procedure that ends without waiting for its background motion stops the robot, and completes"""
+    target = [-70.0, -50.0, 50.0, -70.0, -70.0, -70.0]
+    util.add_procedure(
+        variable_storage,
+        "test_movej_bg_end",
+        "\n".join(
+            [
+                "def test_movej_bg_end():",
+                f"    robot_movej(geometry_degrees_to_radians({target!r}), 5, False)",
+                "    time_wait(1)",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_movej_bg_end")
+    assert any('Stopped the action on device "robot"' in p for p in res.printed), list(res.printed)
+    state, message = _run_state(sandbox)
+    assert state == "completed", message
+    time.sleep(1)
+    stopped_at = _sim_joint_position(mini_sim)
+    assert np.max(np.abs(stopped_at - target)) > 5
+    time.sleep(1)
+    np.testing.assert_allclose(_sim_joint_position(mini_sim), stopped_at, atol=0.5)
+
+
 def test_stop_during_blocking_motion(sim_devices, variable_storage, sandbox, mini_sim):
     """stop_all during robot_movej with wait True stops the robot at once and ends the run stopped"""
     target = [70.0, -50.0, 50.0, -70.0, -70.0, 70.0]
