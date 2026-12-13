@@ -1304,3 +1304,69 @@ def test_mcp_long_jog(mcp_server, sim_devices, mini_sim):
         np.testing.assert_allclose(r["result"]["joint_position_deg"], target, atol=0.2)
 
     _run(mcp_server, check)
+
+
+def test_mcp_vision_subtools(mcp_server, sim_devices, variable_storage):
+    """pyri-vision's subtools: view_camera and view_image return images the client sees, capture_image saves a
+    capture bundle"""
+    import base64
+
+    import cv2
+
+    def image(r):
+        assert not r.is_error, r.content
+        data = json.loads(r.content[0].text)
+        images = [c for c in r.content if c.type == "image"]
+        assert len(images) == 1 and images[0].mime_type == "image/jpeg"
+        arr = cv2.imdecode(np.frombuffer(base64.b64decode(images[0].data), dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert arr is not None
+        return data, arr
+
+    async def check(client):
+        tools = {
+            t["name"]: t for t in _result(await client.call_tool("list_plugin_tools", {"plugin": "vision"}))["tools"]
+        }
+        assert tools["vision.view_camera"]["kind"] == "read" and tools["vision.capture_image"]["kind"] == "write"
+
+        data, arr = image(
+            await client.call_tool("plugin_read", {"tool": "vision.view_camera", "arguments": {"max_size": 320}})
+        )
+        assert data["result"]["image"] == {"image": 1, "mime_type": "image/jpeg"}
+        w, h = data["result"]["width"], data["result"]["height"]
+        assert max(arr.shape[:2]) == min(320, max(w, h))
+        # The simulator rendered something
+        assert arr.std() > 5
+
+        r = _result(
+            await client.call_tool(
+                "plugin_action", {"tool": "vision.capture_image", "arguments": {"global_name": "mcp_cap"}}
+            )
+        )
+        assert r["result"]["image_global"] == "mcp_cap" and r["result"]["state_global"] == "mcp_cap_state"
+        assert "image" not in r["result"]
+        info = variable_storage.getf_variable_info("globals", "mcp_cap")
+        assert "kind:image" in info.tags and "image_capture:mcp_cap" in info.tags
+
+        data, arr = image(
+            await client.call_tool("plugin_read", {"tool": "vision.view_image", "arguments": {"name": "mcp_cap"}})
+        )
+        assert (data["result"]["width"], data["result"]["height"]) == (r["result"]["width"], r["result"]["height"])
+
+        e = _error(
+            await client.call_tool("plugin_read", {"tool": "vision.view_image", "arguments": {"name": "mcp_cap_state"}})
+        )
+        assert "not an image" in e
+        e = _error(
+            await client.call_tool(
+                "plugin_action", {"tool": "vision.capture_image", "arguments": {"global_name": "mcp_cap"}}
+            )
+        )
+        assert "vision.capture_image failed" in e
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        try:
+            variable_storage.delete_bundle("globals", "mcp_cap", True)
+        except Exception:
+            pass
