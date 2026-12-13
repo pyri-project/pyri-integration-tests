@@ -1280,3 +1280,27 @@ def test_mcp_jog_subtools(mcp_server, sim_devices, mini_sim):
         assert r["status"] == "success", r
 
     _run(mcp_server, check)
+
+
+def test_mcp_long_jog(mcp_server, sim_devices, mini_sim):
+    """A jog longer than Robot Raconteur's 15 s request timeout still ends at its target: the subtool follows the
+    robot instead of waiting in one request"""
+
+    async def check(client):
+        def jog(target, speed, wait=30):
+            return {
+                "tool": "robotics.jog_to_joints",
+                "arguments": {"joint_position_deg": target, "speed": speed},
+                "wait": wait,
+            }
+
+        start = [0.0, -80.0, 80.0, -90.0, -80.0, 0.0]
+        assert _result(await client.call_tool("plugin_action", jog(start, 25)))["status"] == "success"
+        target = [-75.0] + start[1:]
+        r = _result(await client.call_tool("plugin_action", jog(target, 2, wait=5)))
+        while r["status"] == "running":
+            r = _result(await client.call_tool("get_plugin_action", {"action_id": r["action_id"], "wait": 30}))
+        assert r["status"] == "success", r
+        np.testing.assert_allclose(r["result"]["joint_position_deg"], target, atol=0.2)
+
+    _run(mcp_server, check)
