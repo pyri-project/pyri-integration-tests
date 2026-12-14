@@ -105,7 +105,8 @@ class _Gen:
         self.statements = [b for b in catalog.values() if b["statement"] and not b["output"] and b["type"] not in _SKIP]
         self.values = [b for b in catalog.values() if b["output"] and b["type"] not in _SKIP]
 
-    def fields(self, b):
+    def fields(self, b, check=None):
+        """check: the check of the value input the block goes in"""
         body = {}
         for f in b["fields"]:
             if f["kind"] == "dropdown":
@@ -118,6 +119,9 @@ class _Gen:
                 elif b["type"] == "lists_getIndex" and f["name"] == "MODE":
                     # REMOVE makes it a statement block
                     body[f["name"]] = "GET"
+                elif b["type"] == "math_on_list" and f["name"] == "OP" and not _fits(check, ["Array"]):
+                    # MODE outputs a list (the other ops a number): it doesn't fit in a Number input
+                    body[f["name"]] = self.rng.choice([o for o in opts if o != "MODE"])
                 else:
                     body[f["name"]] = self.rng.choice(opts)
             elif f["kind"] == "number":
@@ -136,10 +140,10 @@ class _Gen:
         if depth <= 0:
             candidates = [b for b in candidates if not b["inputs"]] or candidates
         b = self.rng.choice(candidates)
-        return {b["type"]: self.body(b, depth - 1)}
+        return {b["type"]: self.body(b, depth - 1, check)}
 
-    def body(self, b, depth):
-        body = self.fields(b)
+    def body(self, b, depth, check=None):
+        body = self.fields(b, check)
         for i in b["inputs"]:
             if i["kind"] == "statement":
                 if depth > 0 and self.rng.random() < 0.7:
