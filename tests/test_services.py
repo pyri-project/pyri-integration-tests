@@ -910,8 +910,8 @@ def test_robot_kinematics_functions(sim_devices, variable_storage, sandbox, mini
                 "    print(linalg_is_close(Jw[3:6], geometry_rotation_matrix([0, 0, 1], np.pi / 2) @ Jr[3:6], 1e-9))",
                 "    print(linalg_is_close(linalg_norm(Jf), linalg_norm(Jr), 1e-6))",
                 "    c = robot_condition_number(q)",
-                "    print(linalg_is_close(c, linalg_mat_cond(Jr), 1e-6))",
-                "    print(c >= 1)",
+                "    print(linalg_is_close(c, 1 / linalg_mat_cond(Jr), 1e-9))",
+                "    print(c > 0 and c <= 1)",
             ]
         ),
         "pyri",
