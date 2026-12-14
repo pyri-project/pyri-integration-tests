@@ -456,6 +456,51 @@ def test_pose_rpy_radians(pyri_core, variable_storage, sandbox):
     assert float(res.printed[4]) == pytest.approx(90)
 
 
+def test_rox_and_linalg_functions(pyri_core, variable_storage, sandbox):
+    """The rox and np globals (sandbox guard plugins) and the linalg/geometry functions built on them, in the
+    sandbox service"""
+    util.add_procedure(
+        variable_storage,
+        "test_rox_linalg",
+        "\n".join(
+            [
+                "def test_rox_linalg():",
+                "    T = rox.Transform(rox.rot([0, 0, 1], np.pi / 2), [1, 0, 0])",
+                "    p = geometry_transform_to_pose(T * T.inv() * T)",
+                "    print(geometry_pose_component_get(p, 'R_Y'))",
+                "    print(rox.R2rpy(geometry_pose_to_transform(p).R)[2])",
+                "    print(linalg_norm(geometry_pose_transform_point(p, [0, 2, 0])))",
+                "    b = geometry_pose_new(0, 0, 1, 0, 0, 0)",
+                "    print(geometry_pose_distance(p, b))",
+                "    print(geometry_pose_rotation_angle(p, b))",
+                "    q = geometry_pose_interpolate(p, b, 0.5)",
+                "    print(geometry_pose_component_get(q, 'R_Y'))",
+                "    print(linalg_angle_between([1, 0, 0], [0, 1, 0]))",
+                "    print(linalg_is_close(np.linalg.norm([3, 4]), 5, 1e-9))",
+                "    print(linalg_max([3, 4]))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_rox_linalg")
+    values = [float(v) if v != "True" else 1.0 for v in res.printed]
+    np.testing.assert_allclose(
+        values, [np.pi / 2, np.pi / 2, 1, np.sqrt(2), np.pi / 2, np.pi / 4, np.pi / 2, 1, 4], atol=1e-9
+    )
+
+
+def test_rox_writes_refused(pyri_core, variable_storage, sandbox):
+    """rox.Transform values can't be modified in procedures"""
+    util.add_procedure(
+        variable_storage,
+        "test_rox_write",
+        "\n".join(["def test_rox_write():", "    T = rox.identity_transform()", "    T.p = [1, 2, 3]"]),
+        "pyri",
+    )
+    with pytest.raises(Exception, match="attribute-less object"):
+        util.run_procedure(sandbox, "test_rox_write")
+
+
 def _sim_joint_position(mini_sim):
     """The simulator robot's joint position, in degrees (for readable test values)"""
     return np.rad2deg(mini_sim.robot_state.PeekInValue()[0].joint_position)
