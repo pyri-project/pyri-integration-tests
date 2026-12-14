@@ -814,6 +814,34 @@ def test_robot_get_end_pose_frame_any_case(sim_devices, variable_storage, sandbo
         util.run_procedure(sandbox, "test_end_pose_bad_frame", timeout=60)
 
 
+def test_robot_get_kinematics(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_get_kinematics returns the simulator robot's rox.Robot: rox.fwdkin matches robot_get_end_pose("robot"),
+    and the Jacobian and inverse kinematics work in a procedure"""
+    util.add_procedure(
+        variable_storage,
+        "test_kinematics",
+        "\n".join(
+            [
+                "def test_kinematics():",
+                "    robot = robot_get_kinematics()",
+                "    q = robot_get_joint_position()",
+                "    T = rox.fwdkin(robot, q)",
+                "    T2 = geometry_pose_to_transform(robot_get_end_pose('robot'))",
+                "    print(T.isclose(T2, 1e-6))",
+                "    print(rox.robotjacobian(robot, q).shape)",
+                "    converged, sols = rox.iterative_invkin(robot, T, np.array(q) + 0.05)",
+                "    print(converged)",
+                "    print(T.isclose(rox.fwdkin(robot, sols[0]), 1e-3))",
+                "    print(len(robot.joint_names) == len(q))",
+                "    print(np.all(robot.joint_lower_limit < robot.joint_upper_limit))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_kinematics")
+    assert list(res.printed) == ["True", "(6, 6)", "True", "True", "True", "True"]
+
+
 def test_robot_tool_gripper(sim_devices, variable_storage, sandbox, mini_sim):
     """robot_tool_gripper opens and closes the active tool, as an action of the tool device"""
     util.add_procedure(
