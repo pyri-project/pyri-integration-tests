@@ -2434,3 +2434,99 @@ def test_no_console_tracebacks(webui):
     it catches)"""
     tracebacks = [m for m in webui.console_messages if "Traceback (most recent call last)" in m]
     assert tracebacks == [], f"{len(tracebacks)} tracebacks in the browser console: see browser_console_test_webui.txt"
+
+
+def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
+    """Globals → Git: Settings (a remote), Snapshot (commit and push), History, and Import from a commit, of only the
+    checked entries. A bare repository in the test's temporary directory is the git server"""
+    import subprocess
+
+    remote = tmp_path / "webui_remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    names = ["web_git_a", "web_git_b"]
+    for n in names:
+        try:
+            variable_storage.delete_variable("globals", n)
+        except Exception:
+            pass
+    util.add_global(variable_storage, "web_git_a", "double", np.array([1.0]))
+    util.add_global(variable_storage, "web_git_b", "double", np.array([2.0]))
+    try:
+        open_panel(webui, "Globals")
+        expect(exact_cell(webui, "web_git_a")).to_have_count(1, timeout=30000)
+        button = webui.locator(".pyri-globals-git:visible")
+        expect(button).to_be_enabled(timeout=30000)
+        button.click()
+        dialog = webui.locator(".pyri-git-dialog")
+        expect(dialog).to_be_visible(timeout=10000)
+
+        # The dialog opens on Settings (no remote) or Snapshot (a remote from an earlier test)
+        expect(dialog.locator(".pyri-git-message, .pyri-git-setting-remote_url")).to_be_visible(timeout=30000)
+        # Settings
+        dialog.locator(".pyri-git-tab-settings").click()
+        url = dialog.locator(".pyri-git-setting-remote_url")
+        expect(url).to_be_visible(timeout=10000)
+        url.fill(remote.as_uri())
+        dialog.locator(".pyri-git-setting-branch").fill("main")
+        dialog.locator(".pyri-git-setting-author_name").fill("WebUI Test")
+        dialog.locator(".pyri-git-setting-token").fill("not-a-real-token")
+        dialog.locator(".pyri-git-save-settings").click()
+        status = dialog.locator(".pyri-git-status")
+        expect(status).to_have_text("Saved", timeout=30000)
+        # The token is write-only
+        expect(dialog.locator(".pyri-git-setting-token")).to_have_value("")
+        expect(dialog).to_contain_text("A token is set")
+        saved = variable_storage.getf_git_settings()
+        assert saved.has_token and saved.remote_url == remote.as_uri() and saved.author_name == "WebUI Test"
+        dialog.locator(".pyri-git-clear-token").click()
+        expect(status).to_have_text("The token was removed", timeout=30000)
+
+        # Snapshot
+        dialog.locator(".pyri-git-tab-snapshot").click()
+        expect(dialog.locator(".pyri-git-where")).to_contain_text(remote.as_uri())
+        dialog.locator(".pyri-git-message").fill("WebUI snapshot")
+        expect(dialog.locator(".pyri-git-push")).to_be_checked()
+        dialog.locator(".pyri-git-snapshot").click()
+        expect(status).to_contain_text("Committed", timeout=120000)
+        expect(status).to_contain_text("pushed")
+        webui.screenshot(path=str(pyri_logs / "git_dialog_snapshot.png"))
+        log = subprocess.run(
+            ["git", "--git-dir", str(remote), "log", "-1", "--format=%s|%an", "main"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert log == "WebUI snapshot|WebUI Test"
+
+        # Change both variables, then import only one of them from the snapshot
+        variable_storage.setf_variable_value("globals", "web_git_a", util.RR.VarValue(np.array([10.0]), "double"))
+        variable_storage.setf_variable_value("globals", "web_git_b", util.RR.VarValue(np.array([20.0]), "double"))
+        dialog.locator(".pyri-git-tab-history").click()
+        commit = dialog.locator(".pyri-git-commit", has_text="WebUI snapshot").first
+        expect(commit).to_be_visible(timeout=60000)
+        commit.locator(".pyri-git-import").click()
+        entry_a = dialog.locator('.pyri-git-entry-check[data-path="variables/globals/web_git_a.meta.json"]')
+        entry_b = dialog.locator('.pyri-git-entry-check[data-path="variables/globals/web_git_b.meta.json"]')
+        expect(entry_a).to_be_checked(timeout=120000)
+        expect(entry_b).to_be_checked()
+        expect(dialog.locator(".pyri-git-plan")).to_contain_text("changed: value")
+        webui.screenshot(path=str(pyri_logs / "git_dialog_import.png"))
+        # Only web_git_a
+        for i in range(dialog.locator(".pyri-git-group-check:enabled").count()):
+            dialog.locator(".pyri-git-group-check:enabled").nth(i).uncheck()
+        entry_a.check()
+        dialog.locator(".pyri-git-do-import").click()
+        confirm = webui.locator(".pyri-dialog-confirm")
+        expect(confirm).to_contain_text("Import 1 entry")
+        confirm.locator(".pyri-dialog-ok").click()
+        expect(status).to_contain_text("Imported: 1 changed", timeout=120000)
+        assert variable_storage.getf_variable_value("globals", "web_git_a").data[0] == 1.0
+        assert variable_storage.getf_variable_value("globals", "web_git_b").data[0] == 20.0
+        dialog.locator(".pyri-git-close").click()
+        expect(dialog).to_have_count(0)
+    finally:
+        for n in names:
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass

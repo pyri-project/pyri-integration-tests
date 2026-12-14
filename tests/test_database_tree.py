@@ -1,0 +1,187 @@
+"""Database trees (the variable database as files for git): pyri-cli db export and import, and the variable storage
+service's git functions, against the running services. A bare repository in the test's temporary directory is the
+"git server" (file:// URLs: the tests have no network)."""
+
+import json
+import os
+import subprocess
+
+import numpy as np
+import pytest
+from RobotRaconteur.Client import RRN
+
+import pyri_test_util as util
+
+NAMES = ["xdt_vec", "xdt_text", "xdt_img"]
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "Integration Test",
+    "GIT_AUTHOR_EMAIL": "it@example.com",
+    "GIT_COMMITTER_NAME": "Integration Test",
+    "GIT_COMMITTER_EMAIL": "it@example.com",
+}
+
+
+def cli(*args, cwd=None):
+    p = subprocess.run(
+        [util.console_script("pyri-cli"), "db", *args, "--device-manager-url", util.DEVICE_MANAGER_URL],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        cwd=cwd,
+        env={**os.environ, **GIT_ENV},
+    )
+    return p.returncode, p.stdout + p.stderr
+
+
+def git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def _cleanup(variable_storage):
+    for n in NAMES:
+        try:
+            variable_storage.delete_variable("globals", n)
+        except Exception:
+            pass
+
+
+@pytest.fixture
+def tree_globals(variable_storage):
+    _cleanup(variable_storage)
+    img = util.compressed_image(variable_storage, np.full((8, 12, 3), (10, 20, 30), dtype=np.uint8), ".png")
+    util.add_global(variable_storage, "xdt_vec", "double[]", np.array([1.0, 2.0, 3.0]))
+    util.add_global(variable_storage, "xdt_text", "string", "line 1\nline 2\n")
+    util.add_global(variable_storage, "xdt_img", "com.robotraconteur.image.CompressedImage", img, tags=["kind:image"])
+    yield variable_storage
+    _cleanup(variable_storage)
+
+
+def set_value(variable_storage, name, value, datatype):
+    variable_storage.setf_variable_value("globals", name, util.RR.VarValue(value, datatype))
+
+
+def test_formats(variable_storage):
+    code, text = cli("formats")
+    assert code == 0, text
+    for f in ("rr-json", "python", "blockly-json", "text", "image"):
+        assert f in text, text
+
+
+def test_export_import_folder(tree_globals, tmp_path):
+    vs = tree_globals
+    folder = tmp_path / "tree"
+    code, text = cli("export", str(folder))
+    assert code == 0, text
+    root = json.loads((folder / "pyri_database.json").read_text())
+    assert root["format"] == "pyri-database-tree"
+    assert {p["plugin"] for p in root["plugins"]} >= {"pyri-variable-storage", "pyri-vision"}
+    g = folder / "variables" / "globals"
+    assert (g / "xdt_vec.json").read_text().splitlines()[4:7] == ["1.0,", "2.0,", "3.0"]
+    assert (g / "xdt_text.txt").read_bytes() == b"line 1\nline 2\n"
+    assert (g / "xdt_img.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert (g / "xdt_img.image_info.json").is_file()
+    meta_vec = json.loads((g / "xdt_vec.meta.json").read_text())
+    meta = json.loads((g / "xdt_img.meta.json").read_text())
+    assert meta["payload"]["format"] == "image" and meta["tags"] == ["kind:image"]
+
+    # An unchanged database writes no files
+    code, text = cli("export", str(folder))
+    assert code == 0 and "0 added, 0 changed, 0 deleted" in text, text
+
+    set_value(vs, "xdt_vec", np.array([5.0]), "double[]")
+    vs.delete_variable("globals", "xdt_text")
+    sel = ["-s", "globals/xdt_vec", "-s", "globals/xdt_text"]
+    code, text = cli("import", str(folder), *sel, "--dry-run")
+    assert code == 0 and "Dry run" in text, text
+    assert "xdt_text" not in vs.getf_variable_names("globals")
+    # A changed entry needs --overwrite: nothing is imported
+    code, text = cli("import", str(folder), *sel)
+    assert code != 0 and "use --overwrite" in text, text
+    assert "xdt_text" not in vs.getf_variable_names("globals")
+    code, text = cli("import", str(folder), *sel, "--overwrite")
+    assert code == 0 and "Imported" in text, text
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])
+    assert vs.getf_variable_value("globals", "xdt_text").data == "line 1\nline 2\n"
+    # Restored variables are the same, byte for byte (xdt_vec was replaced: a new change, with a new updated_on)
+    vs.delete_variable("globals", "xdt_img")
+    code, text = cli("import", str(folder), "-s", "variables/globals/xdt_img*")
+    assert code == 0, text
+    before = {p.name: p.read_bytes() for p in g.iterdir() if p.name.startswith(("xdt_img.", "xdt_text."))}
+    code, text = cli("export", str(folder))
+    assert code == 0 and "0 added, 1 changed, 0 deleted" in text, text
+    assert {p.name: p.read_bytes() for p in g.iterdir() if p.name.startswith(("xdt_img.", "xdt_text."))} == before
+    assert json.loads((g / "xdt_vec.meta.json").read_text())["updated_on"] > meta_vec["updated_on"]
+
+
+def test_export_import_repo(tree_globals, tmp_path):
+    vs = tree_globals
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    code, text = cli("export", "--repo", remote.as_uri(), "-m", "first")
+    assert code == 0 and "Pushed" in text, text
+    first = git("--git-dir", str(remote), "rev-parse", "main", cwd=tmp_path).strip()
+    assert "variables/globals/xdt_vec.json" in git("--git-dir", str(remote), "ls-tree", "-r", "main", cwd=tmp_path)
+
+    set_value(vs, "xdt_vec", np.array([7.0]), "double[]")
+    code, text = cli("export", "--repo", remote.as_uri(), "-m", "second")
+    assert code == 0 and "Pushed" in text, text
+    code, text = cli("import", "--repo", remote.as_uri(), "--ref", first, "-s", "globals/xdt_vec", "--overwrite")
+    assert code == 0, text
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])
+
+
+def _settings(vs, remote_url, branch="main"):
+    s = RRN.NewStructure("tech.pyri.variable_storage.DatabaseGitSettings", vs)
+    s.remote_url = remote_url
+    s.branch = branch
+    s.author_name = "PyRI IT"
+    s.author_email = "pyri-it@example.com"
+    s.token_username = "pyri"
+    s.has_token = False
+    s.extended = {}
+    return s
+
+
+def test_service_git(tree_globals, tmp_path):
+    vs = tree_globals
+    status = vs.getf_git_status()
+    assert status.enabled and status.git_found, status.message
+
+    remote = tmp_path / "service_remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    vs.setf_git_settings(_settings(vs, remote.as_uri()))
+    vs.setf_git_token("not-a-real-token")
+    s = vs.getf_git_settings()
+    assert s.remote_url == remote.as_uri() and s.has_token
+    assert "not-a-real-token" not in repr([getattr(s, f) for f in ("remote_url", "branch", "author_name")])
+    vs.clear_git_token()
+    assert not vs.getf_git_settings().has_token
+    with pytest.raises(Exception, match="user name or token"):
+        vs.setf_git_settings(_settings(vs, "https://user:secret@example.com/repo.git"))
+
+    r = vs.git_snapshot("IT snapshot 1", True, {})
+    assert r.pushed and not r.nothing_to_commit and r.commit
+    assert git("--git-dir", str(remote), "rev-parse", "main", cwd=tmp_path).strip() == r.commit
+    first = r.commit
+    r = vs.git_snapshot("IT snapshot 2", True, {})
+    assert r.nothing_to_commit and r.commit == first
+
+    set_value(vs, "xdt_vec", np.array([9.0]), "double[]")
+    vs.delete_variable("globals", "xdt_text")
+    r = vs.git_snapshot("IT snapshot 3", True, {})
+    assert r.pushed and r.commit != first and r.deleted >= 2
+
+    history = vs.getf_git_history(10)
+    assert [c.message for c in history[:2]] == ["IT snapshot 3", "IT snapshot 1"]
+    assert history[0].author == "PyRI IT"
+
+    # Import from the first commit: a dry run, then only the selected entries
+    plan = vs.git_import_commit(first, [], True, False, True, {})
+    assert plan.dry_run and not plan.applied
+    actions = {e.name: e.action for e in plan.entries if e.table == "variables" and e.device == "globals"}
+    assert actions["xdt_vec"] == "changed" and actions["xdt_text"] == "added" and actions["xdt_img"] == "unchanged"
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
+    r = vs.git_import_commit(first, ["globals/xdt_text"], True, False, False, {})
+    assert r.ok and r.applied
+    assert vs.getf_variable_value("globals", "xdt_text").data == "line 1\nline 2\n"
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
