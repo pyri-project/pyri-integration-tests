@@ -478,6 +478,9 @@ def test_rox_and_linalg_functions(pyri_core, variable_storage, sandbox):
                 "    print(linalg_angle_between([1, 0, 0], [0, 1, 0]))",
                 "    print(linalg_is_close(np.linalg.norm([3, 4]), 5, 1e-9))",
                 "    print(linalg_max([3, 4]))",
+                "    usv = linalg_matrix_svd([[3, 0], [0, 4], [0, 0]])",
+                "    print(usv[1][0])",
+                "    print(linalg_is_close(usv[0][:, 0:2] @ np.diag(usv[1]) @ usv[2], [[3, 0], [0, 4], [0, 0]], 1e-12))",
             ]
         ),
         "pyri",
@@ -485,7 +488,7 @@ def test_rox_and_linalg_functions(pyri_core, variable_storage, sandbox):
     res = util.run_procedure(sandbox, "test_rox_linalg")
     values = [float(v) if v != "True" else 1.0 for v in res.printed]
     np.testing.assert_allclose(
-        values, [np.pi / 2, np.pi / 2, 1, np.sqrt(2), np.pi / 2, np.pi / 4, np.pi / 2, 1, 4], atol=1e-9
+        values, [np.pi / 2, np.pi / 2, 1, np.sqrt(2), np.pi / 2, np.pi / 4, np.pi / 2, 1, 4, 4, 1], atol=1e-9
     )
 
 
