@@ -414,6 +414,81 @@ def test_blockly_procedure(webui):
     expect(webui.get_by_text("hello from the Blockly editor").first).to_be_visible(timeout=60000)
 
 
+def _blockly_print_procedure(name, value_blocks):
+    """Blockly JSON for a procedure that prints each value block"""
+    stack = None
+    for i, v in reversed(list(enumerate(value_blocks))):
+        b = {"type": "text_print", "id": f"print{i}", "inputs": {"TEXT": {"block": v}}}
+        if stack is not None:
+            b["next"] = {"block": stack}
+        stack = b
+    proc = {
+        "type": "procedures_defnoreturn",
+        "id": "proc",
+        "x": 20,
+        "y": 20,
+        "fields": {"NAME": name},
+        "inputs": {"STACK": {"block": stack}},
+    }
+    return {"blocks": {"languageVersion": 0, "blocks": [proc]}}
+
+
+def test_blockly_linalg_geometry_blocks(webui, pyri_logs):
+    """The Linalg and Geometry toolbox flyouts render, and a procedure with the robotics linalg and geometry blocks
+    runs"""
+
+    def num(n):
+        return {"block": {"type": "math_number", "fields": {"NUM": n}}}
+
+    def vec(text):
+        return {"block": {"type": "linalg_vector", "fields": {"VECTOR": text}}}
+
+    pose = {
+        "block": {
+            "type": "geometry_pose_new",
+            "inputs": {k: num(v) for k, v in zip(["X", "Y", "Z", "R_X", "R_P", "R_Y"], [3, 4, 0, 0, 0, 0])},
+        }
+    }
+    origin = {
+        "block": {"type": "geometry_pose_new", "inputs": {k: num(0) for k in ["X", "Y", "Z", "R_X", "R_P", "R_Y"]}}
+    }
+    open_panel(webui, "Procedures")
+    visible_button(webui, "New Blockly").click()
+    answer_prompt(webui, "webui_linalg_test")
+    # Other tests leave Blockly editors open: find this procedure's editor
+    frame = editor_frame_with(
+        webui, "/pyri_blockly_workspace.html", "blocklyReady()", "getBlocklyJsonText().includes('webui_linalg_test')"
+    )
+
+    for category in ["Linalg", "Geometry"]:
+        row = frame.locator(".blocklyToolboxCategory", has_text=re.compile(f"^\\s*{category}\\s*$")).first
+        row.click()
+        flyout_blocks = frame.locator(".blocklyFlyout:visible .blocklyDraggable")
+        expect(flyout_blocks.first).to_be_visible(timeout=30000)
+        assert flyout_blocks.count() > 10
+        webui.screenshot(path=pyri_logs / f"blockly_{category.lower()}_flyout.png")
+        row.click()
+
+    procedure = _blockly_print_procedure(
+        "webui_linalg_test",
+        [
+            {"type": "linalg_unary_op", "fields": {"OP": "NORM"}, "inputs": {"INPUT": vec("3,4")}},
+            {"type": "linalg_unary_op", "fields": {"OP": "MAX"}, "inputs": {"INPUT": vec("3,7")}},
+            {"type": "linalg_is_close", "inputs": {"A": vec("1,2"), "B": vec("1,2.0001"), "TOLERANCE": num(0.001)}},
+            {"type": "geometry_pose_difference", "fields": {"OP": "DISTANCE"}, "inputs": {"A": pose, "B": origin}},
+        ],
+    )
+    frame.evaluate("src => setBlocklyJsonText(src)", json.dumps(procedure))
+    expect(frame.locator(".blocklyText:visible", has_text="between poses").first).to_be_visible()
+    webui.screenshot(path=pyri_logs / "blockly_linalg_procedure.png")
+    visible_button(webui, "Save").click()
+    webui.wait_for_timeout(1000)
+    visible_button(webui, "Run").click()
+    open_panel(webui, "Output")
+    for text in ["5.0", "7.0", "True"]:
+        expect(webui.get_by_text(text, exact=True).first).to_be_visible(timeout=60000)
+
+
 def test_jog_robot(webui, sim_devices, mini_sim):
     """Jog joint 1 of the simulator robot from the Jogging panel"""
     open_panel(webui, "Jogging")
