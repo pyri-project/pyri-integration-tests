@@ -456,6 +456,54 @@ def test_pose_rpy_radians(pyri_core, variable_storage, sandbox):
     assert float(res.printed[4]) == pytest.approx(90)
 
 
+def test_rox_and_linalg_functions(pyri_core, variable_storage, sandbox):
+    """The rox and np globals (sandbox guard plugins) and the linalg/geometry functions built on them, in the
+    sandbox service"""
+    util.add_procedure(
+        variable_storage,
+        "test_rox_linalg",
+        "\n".join(
+            [
+                "def test_rox_linalg():",
+                "    T = rox.Transform(rox.rot([0, 0, 1], np.pi / 2), [1, 0, 0])",
+                "    p = geometry_transform_to_pose(T * T.inv() * T)",
+                "    print(geometry_pose_component_get(p, 'R_Y'))",
+                "    print(rox.R2rpy(geometry_pose_to_transform(p).R)[2])",
+                "    print(linalg_norm(geometry_pose_transform_point(p, [0, 2, 0])))",
+                "    b = geometry_pose_new(0, 0, 1, 0, 0, 0)",
+                "    print(geometry_pose_distance(p, b))",
+                "    print(geometry_pose_rotation_angle(p, b))",
+                "    q = geometry_pose_interpolate(p, b, 0.5)",
+                "    print(geometry_pose_component_get(q, 'R_Y'))",
+                "    print(linalg_angle_between([1, 0, 0], [0, 1, 0]))",
+                "    print(linalg_is_close(np.linalg.norm([3, 4]), 5, 1e-9))",
+                "    print(linalg_max([3, 4]))",
+                "    usv = linalg_matrix_svd([[3, 0], [0, 4], [0, 0]])",
+                "    print(usv[1][0])",
+                "    print(linalg_is_close(usv[0][:, 0:2] @ np.diag(usv[1]) @ usv[2], [[3, 0], [0, 4], [0, 0]], 1e-12))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_rox_linalg")
+    values = [float(v) if v != "True" else 1.0 for v in res.printed]
+    np.testing.assert_allclose(
+        values, [np.pi / 2, np.pi / 2, 1, np.sqrt(2), np.pi / 2, np.pi / 4, np.pi / 2, 1, 4, 4, 1], atol=1e-9
+    )
+
+
+def test_rox_writes_refused(pyri_core, variable_storage, sandbox):
+    """rox.Transform values can't be modified in procedures"""
+    util.add_procedure(
+        variable_storage,
+        "test_rox_write",
+        "\n".join(["def test_rox_write():", "    T = rox.identity_transform()", "    T.p = [1, 2, 3]"]),
+        "pyri",
+    )
+    with pytest.raises(Exception, match="attribute-less object"):
+        util.run_procedure(sandbox, "test_rox_write")
+
+
 def _sim_joint_position(mini_sim):
     """The simulator robot's joint position, in degrees (for readable test values)"""
     return np.rad2deg(mini_sim.robot_state.PeekInValue()[0].joint_position)
@@ -767,6 +815,145 @@ def test_robot_get_end_pose_frame_any_case(sim_devices, variable_storage, sandbo
     )
     with pytest.raises(RR.RobotRaconteurException, match='Unknown frame "elbow"'):
         util.run_procedure(sandbox, "test_end_pose_bad_frame", timeout=60)
+
+
+def test_robot_get_kinematics(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_get_kinematics returns the simulator robot's rox.Robot: rox.fwdkin matches robot_get_end_pose("robot"),
+    and the Jacobian and inverse kinematics work in a procedure"""
+    util.add_procedure(
+        variable_storage,
+        "test_kinematics",
+        "\n".join(
+            [
+                "def test_kinematics():",
+                "    robot = robot_get_kinematics()",
+                "    q = robot_get_joint_position()",
+                "    T = rox.fwdkin(robot, q)",
+                "    T2 = geometry_pose_to_transform(robot_get_end_pose('robot'))",
+                "    print(T.isclose(T2, 1e-6))",
+                "    print(rox.robotjacobian(robot, q).shape)",
+                "    converged, sols = rox.iterative_invkin(robot, T, np.array(q) + 0.05)",
+                "    print(converged)",
+                "    print(T.isclose(rox.fwdkin(robot, sols[0]), 1e-3))",
+                "    print(len(robot.joint_names) == len(q))",
+                "    print(np.all(robot.joint_lower_limit < robot.joint_upper_limit))",
+            ]
+        ),
+        "pyri",
+    )
+    res = util.run_procedure(sandbox, "test_kinematics")
+    assert list(res.printed) == ["True", "(6, 6)", "True", "True", "True", "True"]
+
+
+def _add_robot_origin_calibration(variable_storage, name, xyz, rpy):
+    """A robot origin calibration global, as the vision robot calibration stores it"""
+    from RobotRaconteurCompanion.Util.GeometryUtil import GeometryUtil
+
+    dtype = "com.robotraconteur.geometry.NamedPoseWithCovariance"
+    named_pose = GeometryUtil(client_obj=variable_storage).xyz_rpy_to_named_pose(xyz, rpy, "world", "robot")
+    pose = util.RRN.NewStructure(dtype, variable_storage)
+    pose.pose = named_pose
+    pose.covariance = np.zeros((6, 6))
+    persistence, _ = util._var_consts(variable_storage)
+    variable_storage.add_variable3(
+        new_variable_definition(
+            util.RRN,
+            variable_storage,
+            "globals",
+            name,
+            dtype,
+            RR.VarValue(pose, dtype),
+            [],
+            persistence=persistence["normal"],
+            doc="integration test",
+        ),
+        True,
+    )
+
+
+def test_robot_kinematics_functions(sim_devices, variable_storage, sandbox, mini_sim):
+    """robot_fwdkin, robot_invkin, robot_is_reachable, the joint limit functions, robot_jacobian and
+    robot_condition_number on the simulator robot, in the robot and world frames"""
+    calib = "test_kin_origin_calibration"
+    _add_robot_origin_calibration(variable_storage, calib, [1.0, 2.0, 0.5], [0.0, 0.0, np.pi / 2])
+    util.add_procedure(
+        variable_storage,
+        "test_kin_functions",
+        "\n".join(
+            [
+                "def test_kin_functions():",
+                f"    robot_set_origin_calibration('{calib}')",
+                "    q = robot_get_joint_position()",
+                "    for frame in ['robot', 'world']:",
+                "        a = robot_fwdkin(q, frame)",
+                "        b = robot_get_end_pose(frame)",
+                "        print(geometry_pose_distance(a, b) < 1e-9)",
+                "    r = robot_fwdkin(q, 'robot')",
+                "    w = robot_fwdkin(q, 'world')",
+                "    print(geometry_pose_get_position(r).tolist())",
+                "    print(geometry_pose_get_position(w).tolist())",
+                "    print(linalg_is_close(robot_invkin(robot_get_end_pose('world'), 'world'), q, 1e-6))",
+                "    target = geometry_pose_multiply(r, geometry_pose_new(0.02, -0.01, 0.03, 0, 0, 0.1))",
+                "    q2 = robot_invkin(target, 'robot')",
+                "    print(geometry_pose_distance(robot_fwdkin(q2, 'robot'), target) < 1e-3)",
+                "    print(geometry_pose_rotation_angle(robot_fwdkin(q2, 'robot'), target) < 1e-3)",
+                "    print(robot_is_reachable(target, 'robot'))",
+                "    far = geometry_pose_new(10, 0, 0, 0, 0, 0)",
+                "    print(robot_is_reachable(far, 'robot'))",
+                "    lower = robot_get_joint_limits('lower')",
+                "    upper = robot_get_joint_limits('UPPER')",
+                "    print(np.all(np.array(lower) < np.array(upper)))",
+                "    print(len(robot_get_joint_limits('velocity')) == len(q))",
+                "    print(robot_joint_position_in_limits(q))",
+                "    print(robot_joint_position_in_limits(np.array(upper) + 0.1))",
+                "    Jr = robot_jacobian(q, 'robot')",
+                "    Jw = robot_jacobian(q, 'world')",
+                "    Jf = robot_jacobian(q, 'flange')",
+                "    print(Jr.shape)",
+                "    print(linalg_is_close(Jw[3:6], geometry_rotation_matrix([0, 0, 1], np.pi / 2) @ Jr[3:6], 1e-9))",
+                "    print(linalg_is_close(linalg_norm(Jf), linalg_norm(Jr), 1e-6))",
+                "    c = robot_condition_number(q)",
+                "    print(linalg_is_close(c, linalg_matrix_inv_cond(Jr), 1e-9))",
+                "    print(c > 0 and c <= 1)",
+            ]
+        ),
+        "pyri",
+    )
+    try:
+        res = util.run_procedure(sandbox, "test_kin_functions", timeout=120)
+        printed = list(res.printed)
+        assert printed[0:2] == ["True", "True"]
+        # The robot frame is rotated 90 degrees about z and moved by (1, 2, 0.5) in the world frame
+        p_r = np.array(json.loads(printed[2]))
+        p_w = np.array(json.loads(printed[3]))
+        np.testing.assert_allclose(p_w, [-p_r[1] + 1.0, p_r[0] + 2.0, p_r[2] + 0.5], atol=1e-9)
+        assert printed[4:] == [
+            "True",
+            "True",
+            "True",
+            "True",
+            "False",
+            "True",
+            "True",
+            "True",
+            "False",
+            "(6, 6)",
+            "True",
+            "True",
+            "True",
+            "True",
+        ]
+    finally:
+        variable_storage.delete_variable("globals", calib)
+
+    util.add_procedure(
+        variable_storage,
+        "test_kin_unreachable",
+        "def test_kin_unreachable():\n    robot_invkin(geometry_pose_new(10, 0, 0, 0, 0, 0), 'robot')\n",
+        "pyri",
+    )
+    with pytest.raises(RR.RobotRaconteurException, match="Could not solve inverse kinematics"):
+        util.run_procedure(sandbox, "test_kin_unreachable", timeout=120)
 
 
 def test_robot_tool_gripper(sim_devices, variable_storage, sandbox, mini_sim):
