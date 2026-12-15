@@ -2003,7 +2003,8 @@ def test_pyri_editor_insert_procedure(webui, variable_storage):
         select.select_option(target)
         expect(modal).to_contain_text("Insert target doc")
 
-        # The filter box lists only the items containing every word typed, and keeps the selection it still lists
+        # The filter box lists only the items containing every word typed, and keeps the selection it still lists; its
+        # trash button clears it
         filter_box = modal.locator(".pyri-insert-function-filter")
         filter_box.fill("INSERT_TARGET  count")
         expect(select.locator("option")).to_have_count(1)
@@ -2011,7 +2012,9 @@ def test_pyri_editor_insert_procedure(webui, variable_storage):
         filter_box.fill("no_such_procedure_xyz")
         expect(select.locator("option")).to_have_count(0)
         expect(modal.locator(".pyri-insert-function-doc")).not_to_contain_text("Insert target doc")
-        filter_box.fill("")
+        modal.locator(".pyri-insert-function-filter-clear").click()
+        expect(filter_box).to_have_value("")
+        expect(filter_box).to_be_focused()
         expect(select.locator("option", has_text=f"{target}(count, label)")).to_have_count(1)
         filter_box.fill("insert_target")
         select.select_option(target)
