@@ -1054,19 +1054,19 @@ def test_mcp_plugin_tools(mcp_server, sim_devices, mini_sim):
 
 
 MCP_CELL = '''
-from pyri.user_module import mcp_tool
+from pyri.user_module import tool
 from pyri.robotics.sandbox_functions import robot_get_joint_position, robot_movej
 import math
 
 
-@mcp_tool(kind="read")
+@tool(kind="read")
 def where() -> list:
     """The robot's joint positions in degrees"""
     print("reading")
     return [math.degrees(q) for q in robot_get_joint_position()]
 
 
-@mcp_tool(kind="read")
+@tool(kind="read")
 def sneaky() -> None:
     """A read subtool that tries to move the robot"""
     robot_movej(robot_get_joint_position(), 10, True)
@@ -1074,7 +1074,7 @@ def sneaky() -> None:
 
 
 def test_mcp_sandbox_subtools(mcp_server, sim_devices, mini_sim, variable_storage):
-    """Subtools that run in the sandbox: robotics.move_joints and a user module's @mcp_tool subtools; a read subtool
+    """Subtools that run in the sandbox: robotics.move_joints and a user module's @tool subtools; a read subtool
     can't move the robot; a long move returns its run number, get_plugin_action follows it, and stop_all and a
     cancelled call stop it"""
     util.add_user_module(variable_storage, "mcp_cell", MCP_CELL)
@@ -1228,7 +1228,7 @@ def test_mcp_jog_subtools(mcp_server, sim_devices, mini_sim):
         np.testing.assert_allclose(sim_deg(), [10.0] + home[1:], atol=0.5)
 
         e = _error(await client.call_tool("plugin_action", jog(home, speed=50)))
-        assert "above this server's limit for jogging, 25%" in e
+        assert "above the client's limit for jogging, 25%" in e
         e = _error(await client.call_tool("plugin_action", jog([500, 0, 0, 0, 0, 0])))
         assert "robotics.jog_to_joints failed" in e and "limits" in e
 
