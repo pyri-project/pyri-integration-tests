@@ -80,7 +80,6 @@ def test_export_import_folder(tree_globals, tmp_path):
     assert (g / "xdt_text.txt").read_bytes() == b"line 1\nline 2\n"
     assert (g / "xdt_img.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     assert (g / "xdt_img.image_info.json").is_file()
-    meta_vec = json.loads((g / "xdt_vec.meta.json").read_text())
     meta = json.loads((g / "xdt_img.meta.json").read_text())
     assert meta["payload"]["format"] == "image" and meta["tags"] == ["kind:image"]
 
@@ -102,15 +101,12 @@ def test_export_import_folder(tree_globals, tmp_path):
     assert code == 0 and "Imported" in text, text
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])
     assert vs.getf_variable_value("globals", "xdt_text").data == "line 1\nline 2\n"
-    # Restored variables are the same, byte for byte (xdt_vec was replaced: a new change, with a new updated_on)
+    # The database is back to the tree: exporting again changes no files (the meta files have no timestamps)
     vs.delete_variable("globals", "xdt_img")
     code, text = cli("import", str(folder), "-s", "variables/globals/xdt_img*")
     assert code == 0, text
-    before = {p.name: p.read_bytes() for p in g.iterdir() if p.name.startswith(("xdt_img.", "xdt_text."))}
     code, text = cli("export", str(folder))
-    assert code == 0 and "0 added, 1 changed, 0 deleted" in text, text
-    assert {p.name: p.read_bytes() for p in g.iterdir() if p.name.startswith(("xdt_img.", "xdt_text."))} == before
-    assert json.loads((g / "xdt_vec.meta.json").read_text())["updated_on"] > meta_vec["updated_on"]
+    assert code == 0 and "0 added, 0 changed, 0 deleted" in text, text
 
 
 def test_export_import_repo(tree_globals, tmp_path):
@@ -185,3 +181,11 @@ def test_service_git(tree_globals, tmp_path):
     assert r.ok and r.applied
     assert vs.getf_variable_value("globals", "xdt_text").data == "line 1\nline 2\n"
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
+    # The tree has no timestamps: the restored variable's come from the commit that last changed it
+    folder = tmp_path / "stamped"
+    code, text = cli("export", str(folder), "--include-timestamps")
+    assert code == 0, text
+    meta = json.loads((folder / "variables" / "globals" / "xdt_text.meta.json").read_text())
+    assert meta["updated_by"] == {"name": "PyRI IT", "uuid": None}
+    assert meta["created_by"] == {"name": "PyRI IT", "uuid": None}
+    assert meta["updated_on"] == int(history[1].time[0]["seconds"]) * 10**9
