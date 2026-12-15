@@ -2441,8 +2441,8 @@ def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
     checked entries. A bare repository in the test's temporary directory is the git server"""
     import subprocess
 
-    remote = tmp_path / "webui_remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    # A folder on the PyRI computer that doesn't exist yet: the first snapshot makes it a bare repository
+    remote = tmp_path / "usb drive" / "webui_remote.git"
     names = ["web_git_a", "web_git_b"]
     for n in names:
         try:
@@ -2466,7 +2466,7 @@ def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
         dialog.locator(".pyri-git-tab-settings").click()
         url = dialog.locator(".pyri-git-setting-remote_url")
         expect(url).to_be_visible(timeout=10000)
-        url.fill(remote.as_uri())
+        url.fill(str(remote))
         # Snapshot options: timestamps off by default; LFS can be chosen (git-lfs is installed)
         expect(dialog.locator(".pyri-git-setting-include_timestamps")).not_to_be_checked()
         expect(dialog.locator(".pyri-git-setting-lfs")).to_be_enabled()
@@ -2482,13 +2482,13 @@ def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
         expect(dialog.locator(".pyri-git-setting-token")).to_have_value("")
         expect(dialog).to_contain_text("A token is set")
         saved = variable_storage.get_git().getf_settings()
-        assert saved.has_token and saved.remote_url == remote.as_uri() and saved.author_name == "WebUI Test"
+        assert saved.has_token and saved.remote_url == str(remote) and saved.author_name == "WebUI Test"
         dialog.locator(".pyri-git-clear-token").click()
         expect(status).to_have_text("The token was removed", timeout=30000)
 
         # Snapshot
         dialog.locator(".pyri-git-tab-snapshot").click()
-        expect(dialog.locator(".pyri-git-where")).to_contain_text(remote.as_uri())
+        expect(dialog.locator(".pyri-git-where")).to_contain_text(str(remote))
         dialog.locator(".pyri-git-message").fill("WebUI snapshot")
         expect(dialog.locator(".pyri-git-push")).to_be_checked()
         dialog.locator(".pyri-git-snapshot").click()
