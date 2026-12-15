@@ -245,3 +245,58 @@ def test_cli_repo_lfs(tree_globals, tmp_path):
     code, text = cli("import", "--repo", remote.as_uri(), "-s", "globals/xdt_img")
     assert code == 0, text
     assert vs.getf_variable_value("globals", "xdt_img").data.data.tobytes() == before
+
+
+def test_hand_written_tree(variable_storage, tmp_path):
+    """A tree another tool wrote, with only the fields import needs: db check, then import into the running service,
+    and the JSON Schemas (package data of pyri-common)"""
+    from pyri.util import database_tree as dt
+
+    files = {
+        "pyri_database.json": {"format": "pyri-database-tree", "format_version": 1},
+        "variables/globals/xdt_hand.meta.json": {
+            "name": "xdt_hand",
+            "device": "globals",
+            "datatype": "double[]",
+            "payload": {"format": "rr-json", "files": {"main": "xdt_hand.json"}},
+        },
+        "variables/globals/xdt_hand.json": {"$type": "double[]", "$value": [0.5, 1.5]},
+        "variables/globals/xdt_hand_text.meta.json": {
+            "name": "xdt_hand_text",
+            "device": "globals",
+            "datatype": "string",
+            "payload": {"format": "text", "files": {"main": "xdt_hand_text.txt"}},
+        },
+    }
+    tree = tmp_path / "tree"
+    for path, d in files.items():
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(json.dumps(d))
+    (tree / "variables/globals/xdt_hand_text.txt").write_text("from another tool\n")
+    for path, d in files.items():
+        kind = dt.schema_kind(path)
+        assert kind is None or dt.schema(kind)["title"]
+    try:
+        import jsonschema
+    except ImportError:
+        jsonschema = None
+    if jsonschema is not None:
+        for path, d in files.items():
+            if dt.schema_kind(path):
+                jsonschema.validate(d, dt.schema(dt.schema_kind(path)))
+
+    p = subprocess.run([util.console_script("pyri-cli"), "db", "check", str(tree)], capture_output=True, text=True)
+    assert p.returncode == 0 and "OK: 2 entries" in p.stdout, p.stdout + p.stderr
+    try:
+        code, text = cli("import", str(tree))
+        assert code == 0 and "Imported: 2 added" in text, text
+        assert list(variable_storage.getf_variable_value("globals", "xdt_hand").data) == [0.5, 1.5]
+        assert variable_storage.getf_variable_value("globals", "xdt_hand_text").data == "from another tool\n"
+        code, text = cli("import", str(tree))
+        assert code == 0 and "2 unchanged" in text, text
+    finally:
+        for n in ("xdt_hand", "xdt_hand_text"):
+            try:
+                variable_storage.delete_variable("globals", n)
+            except Exception:
+                pass
