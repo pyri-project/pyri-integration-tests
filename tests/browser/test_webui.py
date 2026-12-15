@@ -2489,6 +2489,9 @@ def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
         # Snapshot
         dialog.locator(".pyri-git-tab-snapshot").click()
         expect(dialog.locator(".pyri-git-where")).to_contain_text(str(remote))
+        # The default message is a placeholder: the box starts empty
+        expect(dialog.locator(".pyri-git-message")).to_have_value("")
+        expect(dialog.locator(".pyri-git-message")).to_have_attribute("placeholder", "PyRI database snapshot")
         dialog.locator(".pyri-git-message").fill("WebUI snapshot")
         expect(dialog.locator(".pyri-git-push")).to_be_checked()
         dialog.locator(".pyri-git-snapshot").click()
