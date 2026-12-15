@@ -126,8 +126,8 @@ def test_export_import_repo(tree_globals, tmp_path):
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])
 
 
-def _settings(vs, remote_url, branch="main"):
-    s = RRN.NewStructure("tech.pyri.variable_storage.DatabaseGitSettings", vs)
+def _settings(repo_git, remote_url, branch="main"):
+    s = RRN.NewStructure("tech.pyri.git.DatabaseGitSettings", repo_git)
     s.remote_url = remote_url
     s.branch = branch
     s.author_name = "PyRI IT"
@@ -140,44 +140,47 @@ def _settings(vs, remote_url, branch="main"):
 
 def test_service_git(tree_globals, tmp_path):
     vs = tree_globals
-    status = vs.getf_git_status()
+    # The git functions are the objref "git"
+    repo_git = vs.get_git()
+    assert RRN.GetObjectType(repo_git) == "tech.pyri.git.DatabaseGit"
+    status = repo_git.getf_status()
     assert status.enabled and status.git_found, status.message
 
     remote = tmp_path / "service_remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
-    vs.setf_git_settings(_settings(vs, remote.as_uri()))
-    vs.setf_git_token("not-a-real-token")
-    s = vs.getf_git_settings()
+    repo_git.setf_settings(_settings(repo_git, remote.as_uri()))
+    repo_git.setf_token("not-a-real-token")
+    s = repo_git.getf_settings()
     assert s.remote_url == remote.as_uri() and s.has_token
     assert "not-a-real-token" not in repr([getattr(s, f) for f in ("remote_url", "branch", "author_name")])
-    vs.clear_git_token()
-    assert not vs.getf_git_settings().has_token
+    repo_git.clear_token()
+    assert not repo_git.getf_settings().has_token
     with pytest.raises(Exception, match="user name or token"):
-        vs.setf_git_settings(_settings(vs, "https://user:secret@example.com/repo.git"))
+        repo_git.setf_settings(_settings(repo_git, "https://user:secret@example.com/repo.git"))
 
-    r = vs.git_snapshot("IT snapshot 1", True, {})
+    r = repo_git.snapshot("IT snapshot 1", True, {})
     assert r.pushed and not r.nothing_to_commit and r.commit
     assert git("--git-dir", str(remote), "rev-parse", "main", cwd=tmp_path).strip() == r.commit
     first = r.commit
-    r = vs.git_snapshot("IT snapshot 2", True, {})
+    r = repo_git.snapshot("IT snapshot 2", True, {})
     assert r.nothing_to_commit and r.commit == first
 
     set_value(vs, "xdt_vec", np.array([9.0]), "double[]")
     vs.delete_variable("globals", "xdt_text")
-    r = vs.git_snapshot("IT snapshot 3", True, {})
+    r = repo_git.snapshot("IT snapshot 3", True, {})
     assert r.pushed and r.commit != first and r.deleted >= 2
 
-    history = vs.getf_git_history(10)
+    history = repo_git.getf_history(10)
     assert [c.message for c in history[:2]] == ["IT snapshot 3", "IT snapshot 1"]
     assert history[0].author == "PyRI IT"
 
     # Import from the first commit: a dry run, then only the selected entries
-    plan = vs.git_import_commit(first, [], True, False, True, {})
+    plan = repo_git.import_commit(first, [], True, False, True, {})
     assert plan.dry_run and not plan.applied
     actions = {e.name: e.action for e in plan.entries if e.table == "variables" and e.device == "globals"}
     assert actions["xdt_vec"] == "changed" and actions["xdt_text"] == "added" and actions["xdt_img"] == "unchanged"
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
-    r = vs.git_import_commit(first, ["globals/xdt_text"], True, False, False, {})
+    r = repo_git.import_commit(first, ["globals/xdt_text"], True, False, False, {})
     assert r.ok and r.applied
     assert vs.getf_variable_value("globals", "xdt_text").data == "line 1\nline 2\n"
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
@@ -188,4 +191,5 @@ def test_service_git(tree_globals, tmp_path):
     meta = json.loads((folder / "variables" / "globals" / "xdt_text.meta.json").read_text())
     assert meta["updated_by"] == {"name": "PyRI IT", "uuid": None}
     assert meta["created_by"] == {"name": "PyRI IT", "uuid": None}
-    assert meta["updated_on"] == int(history[1].time[0]["seconds"]) * 10**9
+    # The commit's time (whole seconds), but never before created_on (same second)
+    assert meta["updated_on"] == max(int(history[1].time[0]["seconds"]) * 10**9, meta["created_on"])

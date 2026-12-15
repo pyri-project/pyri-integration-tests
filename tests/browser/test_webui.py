@@ -2476,7 +2476,7 @@ def test_globals_git(webui, variable_storage, pyri_logs, tmp_path):
         # The token is write-only
         expect(dialog.locator(".pyri-git-setting-token")).to_have_value("")
         expect(dialog).to_contain_text("A token is set")
-        saved = variable_storage.getf_git_settings()
+        saved = variable_storage.get_git().getf_settings()
         assert saved.has_token and saved.remote_url == remote.as_uri() and saved.author_name == "WebUI Test"
         dialog.locator(".pyri-git-clear-token").click()
         expect(status).to_have_text("The token was removed", timeout=30000)
