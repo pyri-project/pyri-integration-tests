@@ -126,7 +126,7 @@ def test_export_import_repo(tree_globals, tmp_path):
     np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])
 
 
-def _settings(repo_git, remote_url, branch="main"):
+def _settings(repo_git, remote_url, branch="main", lfs=False):
     s = RRN.NewStructure("tech.pyri.git.DatabaseGitSettings", repo_git)
     s.remote_url = remote_url
     s.branch = branch
@@ -134,6 +134,8 @@ def _settings(repo_git, remote_url, branch="main"):
     s.author_email = "pyri-it@example.com"
     s.token_username = "pyri"
     s.has_token = False
+    s.lfs = lfs
+    s.include_timestamps = False
     s.extended = {}
     return s
 
@@ -193,3 +195,53 @@ def test_service_git(tree_globals, tmp_path):
     assert meta["created_by"] == {"name": "PyRI IT", "uuid": None}
     # The commit's time (whole seconds), but never before created_on (same second)
     assert meta["updated_on"] == max(int(history[1].time[0]["seconds"]) * 10**9, meta["created_on"])
+
+
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
+
+
+def test_service_git_lfs(tree_globals, tmp_path):
+    """With the lfs setting, images are stored with git LFS: the commit has a pointer, the remote's LFS storage the
+    image, and an import from the commit gets the image back"""
+    vs = tree_globals
+    repo_git = vs.get_git()
+    assert repo_git.getf_status().lfs_found
+    remote = tmp_path / "lfs_remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    repo_git.setf_settings(_settings(repo_git, remote.as_uri(), lfs=True))
+    try:
+        assert repo_git.getf_settings().lfs
+        before = vs.getf_variable_value("globals", "xdt_img").data.data.tobytes()
+        r = repo_git.snapshot("LFS snapshot", True, {})
+        assert r.pushed
+        attrs = git("--git-dir", str(remote), "show", "main:.gitattributes", cwd=tmp_path)
+        assert "*.png filter=lfs diff=lfs merge=lfs -text" in attrs
+        blob = subprocess.run(
+            ["git", "--git-dir", str(remote), "show", "main:variables/globals/xdt_img.png"], capture_output=True
+        ).stdout
+        assert blob.startswith(LFS_POINTER)
+        assert list((remote / "lfs" / "objects").rglob("*"))  # the image is in the remote's LFS storage
+
+        vs.delete_variable("globals", "xdt_img")
+        res = repo_git.import_commit(r.commit, ["globals/xdt_img"], False, False, False, {})
+        assert res.ok and res.applied, [(e.path, e.message) for e in res.entries if e.action == "error"]
+        assert vs.getf_variable_value("globals", "xdt_img").data.data.tobytes() == before
+    finally:
+        repo_git.setf_settings(_settings(repo_git, ""))
+
+
+def test_cli_repo_lfs(tree_globals, tmp_path):
+    vs = tree_globals
+    remote = tmp_path / "cli_lfs_remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    code, text = cli("export", "--repo", remote.as_uri(), "--lfs", "-m", "lfs")
+    assert code == 0 and "Pushed" in text, text
+    blob = subprocess.run(
+        ["git", "--git-dir", str(remote), "show", "main:variables/globals/xdt_img.png"], capture_output=True
+    ).stdout
+    assert blob.startswith(LFS_POINTER)
+    before = vs.getf_variable_value("globals", "xdt_img").data.data.tobytes()
+    vs.delete_variable("globals", "xdt_img")
+    code, text = cli("import", "--repo", remote.as_uri(), "-s", "globals/xdt_img")
+    assert code == 0, text
+    assert vs.getf_variable_value("globals", "xdt_img").data.data.tobytes() == before
