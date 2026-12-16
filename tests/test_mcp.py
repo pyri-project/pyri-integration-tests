@@ -1370,3 +1370,46 @@ def test_mcp_vision_subtools(mcp_server, sim_devices, variable_storage):
             variable_storage.delete_bundle("globals", "mcp_cap", True)
         except Exception:
             pass
+
+
+def test_mcp_git(mcp_server, variable_storage, tmp_path):
+    """The database snapshots in git tools, against the variable storage service's git and a bare repository"""
+    import subprocess
+
+    util.add_global(variable_storage, "mcp_git_value", "string", "one")
+    remote = tmp_path / "mcp_remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+
+    def value():
+        return variable_storage.getf_variable_value("globals", "mcp_git_value").data
+
+    async def check(client):
+        assert _result(await client.call_tool("git_status", {}))["git_found"]
+        s = _result(
+            await client.call_tool(
+                "set_git_settings",
+                {"remote_url": remote.as_uri(), "branch": "main", "author_name": "PyRI MCP", "lfs": False,
+                 "include_timestamps": False},
+            )
+        )  # fmt: skip
+        assert s["remote_url"] == remote.as_uri()
+        first = _result(await client.call_tool("git_snapshot", {"message": "MCP snapshot 1"}))
+        assert first["pushed"]
+        variable_storage.setf_variable_value("globals", "mcp_git_value", RR.VarValue("two", "string"))
+        _result(await client.call_tool("git_snapshot", {"message": "MCP snapshot 2"}))
+        history = _result(await client.call_tool("git_history", {"count": 2}))
+        assert [c["message"] for c in history] == ["MCP snapshot 2", "MCP snapshot 1"]
+        assert history[0]["author"] == "PyRI MCP"
+
+        args = {"commit": first["commit"], "select": ["globals/mcp_git_value"], "overwrite": True}
+        plan = _result(await client.call_tool("git_import", args))
+        assert plan["dry_run"] and [e["action"] for e in plan["entries"]] == ["changed"]
+        assert value() == "two"
+        r = _result(await client.call_tool("git_import", {**args, "dry_run": False}))
+        assert r["applied"]
+        assert value() == "one"
+
+    try:
+        _run(mcp_server, check)
+    finally:
+        variable_storage.delete_variable("globals", "mcp_git_value")

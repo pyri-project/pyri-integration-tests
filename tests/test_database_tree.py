@@ -300,3 +300,60 @@ def test_hand_written_tree(variable_storage, tmp_path):
                 variable_storage.delete_variable("globals", n)
             except Exception:
                 pass
+
+
+def test_cli_db_git(tree_globals, tmp_path):
+    """pyri-cli db git: the service's git (the WebUI's Git dialog) from the command line"""
+    vs = tree_globals
+
+    def db_git(*args, stdin=None):
+        p = subprocess.run(
+            [util.console_script("pyri-cli"), "db", "git", *args, "--device-manager-url", util.DEVICE_MANAGER_URL],
+            capture_output=True, text=True, timeout=300, input=stdin,
+        )  # fmt: skip
+        return p.returncode, p.stdout, p.stderr
+
+    def db_git_json(*args):
+        code, out, err = db_git(*args, "--json")
+        assert code == 0, err
+        return json.loads(out)
+
+    assert db_git_json("status")["git_found"]
+
+    remote = tmp_path / "cli_remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    s = db_git_json("settings", "--remote-url", remote.as_uri(), "--branch", "main", "--author-name", "PyRI CLI",
+                    "--author-email", "cli@example.com", "--no-lfs", "--no-timestamps")  # fmt: skip
+    assert s["remote_url"] == remote.as_uri() and s["author_name"] == "PyRI CLI"
+    code, _, err = db_git("settings", "--remote-url", "https://user:secret@example.com/repo.git")
+    assert code == 1 and "secret" not in db_git_json("settings")["remote_url"]
+
+    code, _, err = db_git("set-token", stdin="not-a-real-token\n")
+    assert code == 0, err
+    assert db_git_json("settings")["has_token"]
+    assert db_git("clear-token")[0] == 0
+    assert not db_git_json("settings")["has_token"]
+
+    first = db_git_json("snapshot", "-m", "CLI snapshot 1")
+    assert first["pushed"] and first["commit"]
+    assert git("--git-dir", str(remote), "rev-parse", "main", cwd=tmp_path).strip() == first["commit"]
+    code, out, err = db_git("snapshot", "-m", "CLI snapshot 2")
+    assert code == 0 and "Nothing to commit" in out, err
+
+    set_value(vs, "xdt_vec", np.array([9.0]), "double[]")
+    second = db_git_json("snapshot", "-m", "CLI snapshot 3", "--no-push")
+    assert not second["pushed"] and second["changed"] >= 1
+    history = db_git_json("history", "-n", "5")
+    assert [c["message"] for c in history[:2]] == ["CLI snapshot 3", "CLI snapshot 1"]
+    assert history[0]["author"] == "PyRI CLI"
+    code, out, _ = db_git("history")
+    assert first["commit"][:10] in out
+
+    # Back to the first snapshot's xdt_vec: refused without --overwrite, then only that entry
+    code, out, err = db_git("import", first["commit"][:12], "-s", "globals/xdt_vec", "--dry-run")
+    assert code == 1 and "--overwrite" in err and "xdt_vec" in out
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [9.0])
+    r = db_git_json("import", first["commit"], "-s", "globals/xdt_vec", "--overwrite")
+    assert r["ok"] and r["applied"]
+    assert {e["name"]: e["action"] for e in r["entries"]} == {"xdt_vec": "changed"}
+    np.testing.assert_array_equal(vs.getf_variable_value("globals", "xdt_vec").data, [1.0, 2.0, 3.0])

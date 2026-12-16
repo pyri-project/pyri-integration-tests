@@ -81,7 +81,7 @@ def run_root(tmp_path_factory):
 
 def pyri_run(*args, timeout=180):
     p = subprocess.run(
-        [util.console_script("pyri-run"), "--device-manager-url", util.DEVICE_MANAGER_URL, *args],
+        [util.console_script("pyri-run"), "--device-manager-url", util.DEVICE_MANAGER_URL, "--allow-motion", *args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -107,7 +107,7 @@ def test_pyri_run_interrupt_stops_robot(sim_devices, mini_sim, run_root):
     """Ctrl+C during a motion stops the robot, and pyri-run exits with 130"""
     start = _sim_joint_position(mini_sim)
     p = subprocess.Popen(
-        [util.console_script("pyri-run"), "--device-manager-url", util.DEVICE_MANAGER_URL, "-p", str(run_root),
+        [util.console_script("pyri-run"), "--device-manager-url", util.DEVICE_MANAGER_URL, "--allow-motion", "-p", str(run_root),
          "run_slow"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )  # fmt: skip
